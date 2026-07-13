@@ -126,7 +126,7 @@ public:
         VIRTIO_NET_RSS_HASH_TYPE_UDPv6 = (1 << 5),
 
         ETH_ALEN = 14,
-        VIRTIO_NET_CSUM_OFFLOAD = CSUM_TCP | CSUM_UDP,
+        VIRTIO_NET_CSUM_OFFLOAD = CSUM_TCP | CSUM_UDP | CSUM_TCP_IPV6 | CSUM_UDP_IPV6,
     };
     // If VIRTIO_NET_F_MRG_RXBUF is not negotiated, the VirtIO spec
     // mandates the guest to use large receive buffers of at least 65562 bytes size
@@ -333,6 +333,8 @@ private:
     bool _guest_csum = false;
     bool _guest_tso4 = false;
     bool _host_tso4 = false;
+    bool _guest_tso6 = false;
+    bool _host_tso6 = false;
     bool _guest_ufo = false;
     bool _use_large_buffers = false;
 
