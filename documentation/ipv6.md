@@ -34,6 +34,36 @@ and each may be given more than once (one default route per address family):
     ./scripts/run.py --execute "--ip=eth0,2001:1:1::501,64 \
         --defaultgw=2001:1:1::1 /tools/iperf -s -V -B ::"
 
+## Automatic configuration
+
+Without a static --ip, the loader enables router discovery on every
+interface, and the kernel sends its own Router Solicitations (FreeBSD leaves
+that to the rtsold daemon, which OSv does not have).  When a Router
+Advertisement carries a prefix with the Autonomous flag, the stack forms an
+address from it (SLAAC).  When it carries the Managed flag, the loader starts
+the DHCPv6 client (`networking_dhcp6`, on by default when IPv6 is on) as soon
+as that advertisement has been processed.
+
+This happens in the background, as on Linux and FreeBSD: boot does not wait
+for it, and the address appears when the advertisement arrives.  Boot waits
+only when IPv6 is the way to get an address: for up to 3 seconds when no
+interface has an IPv4 address (for example, without the DHCPv4 client), and
+for up to 10 seconds with the --ipv6 loader option.  --ipv6 is for IPv6-only
+networks: DHCPv4 then runs in the background instead of blocking boot.
+
+The DHCPv6 client is a minimal RFC 8415 stateful client: SOLICIT,
+ADVERTISE, REQUEST, and REPLY, plus Rapid Commit, with a DUID-LLT client
+identifier, one IA_NA, and the DNS servers option.  It has these limits:
+
+- It does not renew its lease (no RENEW or REBIND at T1 and T2), and the
+  address is installed without a lifetime, so a guest that runs longer than
+  the lease keeps an address the server may give to another host.
+- It installs the IA_NA address with a /64 prefix length, because DHCPv6
+  does not carry one; the on-link prefix normally comes from the Router
+  Advertisement.
+- It has no INFORMATION-REQUEST (stateless DHCPv6), so on a network that
+  sets only the Other-configuration flag it does not learn DNS servers.
+
 ## Known limitations
 
 1. The neighbor discovery (NDP) code is not thread safe.  FreeBSD 9.0
