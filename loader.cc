@@ -40,6 +40,7 @@
 #include <bsd/porting/shrinker.h>
 #include <bsd/porting/route.h>
 #include <osv/dhcp.hh>
+#include <osv/dhcp6.hh>
 #include <osv/version.h>
 #include <osv/run.hh>
 #include <osv/shutdown.hh>
@@ -172,6 +173,9 @@ static bool opt_bootchart = false;
 static std::vector<std::string> opt_ip;
 static std::vector<std::string> opt_defaultgw;
 static std::vector<std::string> opt_nameserver;
+#ifdef INET6
+static bool opt_ipv6_only = false;
+#endif
 static std::string opt_redirect;
 static std::chrono::nanoseconds boot_delay;
 std::vector<mntent> opt_mount_fs;
@@ -226,6 +230,10 @@ static void usage()
         "  --ip=arg              set static IP on NIC\n"
         "  --defaultgw=arg       set default gateway address\n"
         "  --nameserver=arg      set nameserver address\n"
+#ifdef INET6
+        "  --ipv6                IPv6-only boot: do not wait for DHCPv4, wait\n"
+        "                        for SLAAC or DHCPv6 instead\n"
+#endif
 #endif
         "  --delay=arg (=0)      delay in seconds before boot\n"
         "  --redirect=arg        redirect stdout and stderr to file\n"
@@ -409,6 +417,13 @@ static void parse_options(int loader_argc, char** loader_argv)
         }
     }
 
+#ifdef INET6
+    // --ipv6 selects the IPv6-only boot path: DHCPv4 runs in the background,
+    // and boot waits for SLAAC or DHCPv6 instead.  On an IPv6-only network
+    // the wait for a DHCPv4 lease would otherwise never end.
+    opt_ipv6_only = extract_option_flag(options_values, "ipv6");
+#endif
+
     if (options::option_value_exists(options_values, "redirect")) {
         opt_redirect = options::extract_option_value(options_values, "redirect");
     }
@@ -583,6 +598,31 @@ static void join_command(shared_app_t app)
     }
 }
 
+#if CONF_networking_stack && defined(INET6)
+// Solicit a Router Advertisement on each interface and wait, up to
+// timeout_ms, for the address SLAAC forms from it, or for an RA that asks for
+// DHCPv6; then start the DHCPv6 client if the network asked for it.  The
+// kernel keeps processing later RAs, so this only decides how long boot (or
+// the background thread) watches.
+static void ipv6_autoconf(const std::vector<std::string>& ifs, int timeout_ms)
+{
+    for (auto& if_name : ifs) {
+        if (osv::if_ipv6_autoconf(if_name, timeout_ms) != 0) {
+            continue;
+        }
+        if (!osv::if_ipv6_wants_dhcp(if_name)) {
+            debugf("%s: IPv6 address configured by SLAAC\n", if_name.c_str());
+            continue;
+        }
+#if CONF_networking_dhcp6
+        debugf("%s: Router Advertisement requests DHCPv6, starting the client\n",
+               if_name.c_str());
+        dhcp6_start(true);
+#endif
+    }
+}
+#endif
+
 void* do_main_thread(void *_main_args)
 {
     auto app_cmdline = static_cast<char*>(_main_args);
@@ -684,6 +724,14 @@ void* do_main_thread(void *_main_args)
     if (has_if) {
 #if CONF_networking_dhcp
         if (opt_ip.size() == 0) {
+#ifdef INET6
+            if (opt_ipv6_only) {
+                // IPv6-only: don't block on a DHCPv4 lease that will never
+                // arrive. Kick DHCPv4 off in the background (harmless if there
+                // is no v4 server) and rely on SLAAC below for addressing.
+                dhcp_start(false);
+            } else
+#endif
             dhcp_start(true);
         } else {
 #endif
@@ -738,6 +786,30 @@ void* do_main_thread(void *_main_args)
         }
 #endif
     }
+
+#ifdef INET6
+    // Router discovery and SLAAC run in the background, as on Linux and
+    // FreeBSD, so that they do not delay boot.  Boot waits for them only when
+    // IPv6 is the way to get an address: with --ipv6, or when no interface
+    // got an IPv4 address.  Skipped when a static --ip was set.
+    if (has_if && opt_ip.size() == 0 && osv::get_ipv6_accept_rtadv()) {
+        std::vector<std::string> ifs;
+        bool has_ipv4 = false;
+        osv::for_each_if([&] (std::string if_name) {
+            if (if_name == "lo0")
+                return;
+            ifs.push_back(if_name);
+            auto ip = osv::if_ip(if_name);
+            has_ipv4 |= !ip.empty() && ip != "0.0.0.0";
+        });
+        if (opt_ipv6_only || !has_ipv4) {
+            ipv6_autoconf(ifs, opt_ipv6_only ? 10000 : 3000);
+        } else {
+            sched::thread::make([ifs] { ipv6_autoconf(ifs, 10000); },
+                sched::thread::attr().detached().name("ipv6-autoconf"))->start();
+        }
+    }
+#endif
 
     std::string if_ip;
     auto nr_ips = 0;
