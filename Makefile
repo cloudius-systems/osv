@@ -823,6 +823,9 @@ bsd += bsd/sys/netinet/cc/cc_htcp.o
 bsd += bsd/sys/netinet/cc/cc_newreno.o
 bsd += bsd/sys/netinet/arpcache.o
 ifeq ($(conf_networking_ipv6),1)
+ifeq ($(conf_networking_dhcp6),1)
+bsd += bsd/porting/dhcp6.o
+endif
 bsd += bsd/sys/netinet6/dest6.o
 bsd += bsd/sys/netinet6/frag6.o
 bsd += bsd/sys/netinet6/icmp6.o
