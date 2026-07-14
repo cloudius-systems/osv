@@ -137,6 +137,10 @@ static void ext_bcache_unlock()
 
 #define META_BLOCK_DEV_CACHE_SIZE 32
 
+// The read-ahead worker pool (ext_vnops.cc).
+extern void ext_ra_start();
+extern void ext_ra_stop();
+
 static int
 ext_mount(struct mount *mp, const char *dev, int flags, const void *data)
 {
@@ -211,6 +215,7 @@ ext_mount(struct mount *mp, const char *dev, int flags, const void *data)
     mp->m_root->d_vnode->v_type = VDIR;
     //Enable write-back cache to optimize reading and writing of metadata blocks
     ext4_block_cache_write_back(ext_fs.bdev, 1);
+    ext_ra_start();
 
     kprintf("[ext4] Mounted ext with i-node size:%d and block size:%d on device: [%s]\n",
         ext4_get16(&ext_fs.sb, inode_size), bsize, dev_name);
@@ -222,6 +227,7 @@ extern void ext_delete_outstanding_inodes(struct ext4_fs *fs);
 static int
 ext_unmount(struct mount *mp, int flags)
 {
+    ext_ra_stop();
     ext_delete_outstanding_inodes(&ext_fs);
 
     int r = ext4_fs_fini(&ext_fs);
