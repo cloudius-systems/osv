@@ -94,6 +94,27 @@ namespace sched {
 template <>
 class wait_object<waitqueue> {
 public:
+#if CONF_fork
+    // The wait_record links this waiter onto the waitqueue's _waiters_fifo,
+    // which a waker in another address space walks and dereferences: a fork
+    // child waiting in bio_wait() for a block read is woken by the device's
+    // completion thread in AS0.  A record on the waiter's stack sits at a VA
+    // that is private to each address space (a fork child runs on a private
+    // copy of its parent's stack at the same VA), so the waker would read
+    // another page there.  Use coherent_wait_record, as lockfree::mutex and
+    // condvar do: the record goes on the identity kernel heap whenever a
+    // cross-address-space wake is possible.
+    wait_object(waitqueue& wq, mutex* mtx)
+        : _wq(wq), _mtx(*mtx), _holder(sched::thread::current()) {}
+    bool poll() const { return _holder.get().woken(); }
+    void arm();
+    void disarm();
+private:
+    waitqueue& _wq;
+    mutex& _mtx;
+    coherent_wait_record _holder;
+    wait_record &record() { return _holder.get(); }
+#else
     wait_object(waitqueue& wq, mutex* mtx)
         : _wq(wq), _mtx(*mtx), _wr(sched::thread::current()) {}
     bool poll() const { return _wr.woken(); }
@@ -103,6 +124,8 @@ private:
     waitqueue& _wq;
     mutex& _mtx;
     wait_record _wr;
+    wait_record &record() { return _wr; }
+#endif
 };
 
 }
