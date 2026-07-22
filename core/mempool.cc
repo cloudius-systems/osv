@@ -1046,6 +1046,17 @@ static void* malloc_large(size_t size, size_t alignment, bool block = true, bool
     size += offset;
     size = align_up(size, page_size);
 
+#if CONF_fork
+    // malloc()'s heap is kernel memory, which every address space shares;
+    // fork() copies only the application's mappings.  So never map a block
+    // with map_anon() in the application range, which fork() clones
+    // copy-on-write: take it from the linear map, waiting for a contiguous
+    // range if need be.  ZFS's ARC hash table is such a block: copied, a
+    // fork child's ZFS writes linked headers into its own copy, and
+    // txg_sync, walking the original, dereferenced NULL.
+    contiguous = true;
+#endif
+
     // Use mmap if requested memory greater than "huge page" size
     // and does not need to be contiguous
     if (size >= mmu::huge_page_size && !contiguous) {
