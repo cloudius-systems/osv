@@ -270,16 +270,55 @@ int pthread_key_create(pthread_key_t* key, void (*dtor)(void*))
     return 0;
 }
 
-int pthread_atfork(void (*prepare)(void), void (*parent)(void),
-                   void (*child)(void))
+// atfork handlers registered via pthread_atfork()/__register_atfork().  glibc
+// and musl register these internally, so fork() must run them.  fork() in
+// libc/process/fork.cc runs the prepare handlers before it creates the child
+// and the parent handlers after.  It does not run the child handlers: the
+// child shares the parent's memory, so they would act on the parent's data
+// (see documentation/fork.md).
+namespace {
+struct atfork_entry {
+    void (*prepare)(void);
+    void (*parent)(void);
+    void (*child)(void);
+};
+mutex atfork_lock;
+std::vector<atfork_entry> atfork_handlers;
+}
+
+extern "C" void __osv_run_atfork_prepare()
 {
-    return 0;
+    // POSIX: prepare handlers run in LIFO (reverse registration) order.
+    SCOPE_LOCK(atfork_lock);
+    for (auto it = atfork_handlers.rbegin(); it != atfork_handlers.rend(); ++it) {
+        if (it->prepare) it->prepare();
+    }
+}
+extern "C" void __osv_run_atfork_parent()
+{
+    SCOPE_LOCK(atfork_lock);
+    for (auto &h : atfork_handlers) {
+        if (h.parent) h.parent();
+    }
 }
 
 extern "C" int register_atfork(void (*prepare)(void), void (*parent)(void),
                                 void (*child)(void), void *__dso_handle)
 {
+    SCOPE_LOCK(atfork_lock);
+    atfork_handlers.push_back({prepare, parent, child});
     return 0;
+}
+
+// A program linked against OSv's libc calls this; a glibc-linked one calls
+// __register_atfork() through glibc's own copy of pthread_atfork().
+int pthread_atfork(void (*prepare)(void), void (*parent)(void),
+                   void (*child)(void))
+{
+    if (!prepare && !parent && !child) {
+        return 0;
+    }
+    return register_atfork(prepare, parent, child, nullptr);
 }
 
 extern "C" {
