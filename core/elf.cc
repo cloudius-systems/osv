@@ -130,6 +130,7 @@ object::object(program& prog, std::string pathname)
     , _visibility_thread(nullptr)
     , _visibility_level(VisibilityLevel::Public)
     , _dlopen_ed(false)
+    , _kernel_module(false)
 {
     elf_debug("Instantiated\n");
 }
@@ -450,6 +451,22 @@ void file::load_segment(const Elf64_Phdr& phdr)
     unsigned perm = get_segment_mmap_permissions(phdr);
 
     auto flag = mmu::mmap_fixed | (mlocked() ? mmu::mmap_populate : 0);
+#if CONF_fork
+    if (kernel_module() && (perm & mmu::perm_write)) {
+        // Fork shares this segment with every child (see
+        // add_fork_shared_module_range()), so it must be memory of its own:
+        // a private file mapping would map the page cache's pages
+        // copy-on-write, and sharing such a page would let a write reach the
+        // cache.  Copy the file's bytes into populated anonymous memory.
+        mmu::map_anon(_base + vstart, memsz, mmu::mmap_fixed | mmu::mmap_populate, perm);
+        read(phdr.p_offset, _base + phdr.p_vaddr, phdr.p_filesz);
+        mmu::add_fork_shared_module_range(reinterpret_cast<uintptr_t>(_base) + vstart,
+                                          reinterpret_cast<uintptr_t>(_base) + vstart + memsz);
+        elf_debug("Loaded and mapped shared PT_LOAD segment at: %018p of size: 0x%x\n",
+                  _base + vstart, memsz);
+        return;
+    }
+#endif
     mmu::map_file(_base + vstart, filesz, flag, perm, _f, align_down(phdr.p_offset, mmu::page_size));
     if (phdr.p_filesz != phdr.p_memsz) {
         assert(perm & mmu::perm_write);
@@ -1186,7 +1203,7 @@ void object::load_needed(std::vector<std::shared_ptr<object>>& loaded_objects)
         elf_debug("Loading DT_NEEDED object: %s \n", lib);
         // A dependency newly loaded for a dlopen()-ed object is itself
         // loaded by dlopen(), e.g., its TLS cannot be in static TLS.
-        auto obj = _prog.load_object(lib, rpath, loaded_objects, _dlopen_ed);
+        auto obj = _prog.load_object(lib, rpath, loaded_objects, _dlopen_ed, kernel_module());
         if (obj) {
             // Keep a reference to the needed object, so it won't be
             // unloaded until this object is unloaded.
@@ -1564,7 +1581,8 @@ static std::string canonicalize(std::string p)
 // get_library() will run the init functions later.
 std::shared_ptr<elf::object>
 program::load_object(std::string name, std::vector<std::string> extra_path,
-        std::vector<std::shared_ptr<object>> &loaded_objects, bool dlopen)
+        std::vector<std::shared_ptr<object>> &loaded_objects, bool dlopen,
+        bool kernel_module)
 {
     fileref f;
     if (_files.count(name)) {
@@ -1606,6 +1624,8 @@ program::load_object(std::string name, std::vector<std::string> extra_path,
         ef->reserve_address_range(_load_hint);
         ef->set_visibility(ThreadOnly);
         ef->set_dlopen_ed(dlopen);
+        // The filesystem drivers, and what they need, are kernel modules.
+        ef->set_kernel_module(kernel_module || name.compare(0, 12, "/usr/lib/fs/") == 0);
         // We need to push the object at the end of the list (so that the main
         // shared object gets searched before the shared libraries it uses),
         // with one exception: the kernel needs to remain at the end of the

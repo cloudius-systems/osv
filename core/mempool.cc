@@ -1149,6 +1149,17 @@ static void* malloc_large(size_t size, size_t alignment, bool block = true, bool
     size += offset;
     size = align_up(size, page_size);
 
+#if CONF_fork
+    // malloc()'s heap is kernel memory, which every address space shares.
+    // A block mapped page by page in the large malloc area would not be:
+    // fork() shares the kernel's top-level page-table entries by copying
+    // them, and the area's are created on demand, so one created after a
+    // fork is missing from the address spaces that already exist.  So take
+    // every large block from the linear map, waiting for a contiguous range
+    // if need be.
+    contiguous = true;
+#endif
+
     // Map memory page by page if the request is at least a huge page and
     // need not be contiguous
     if (size >= mmu::huge_page_size && !contiguous) {
