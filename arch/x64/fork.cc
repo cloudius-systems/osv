@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include <osv/sched.hh>
 #include <osv/fork.hh>
+#include <osv/debug.hh>
 
 // Prepares the child thread for user code (defined in libc/pthread.cc).
 extern "C" void __osv_fork_child_start();
