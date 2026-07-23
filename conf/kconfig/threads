@@ -14,10 +14,9 @@ config fork
   help
     Enable OSv's thread-backed fork()/vfork()/execve()/waitpid() emulation.
     A forked child is a new OSv thread that resumes at the fork() call site in
-    its own copy-on-write address space: its writes to globals, its stack and
-    mmap()ed memory stay private, while MAP_SHARED and SysV shared memory stay
-    shared.  malloc() memory comes from the kernel heap, which every address
-    space shares, so it is not private.  See
+    its own copy-on-write address space: its writes to globals, its stack,
+    and mmap()ed and malloc()ed memory stay private, while MAP_SHARED and
+    SysV shared memory stay shared.  See
     documentation/fork.md for exactly what works and what does not.  It is
     OFF by default: with this disabled, none of the fork code is compiled in
     and OSv behaves exactly as before (fork() returns ENOSYS).  Enable it only

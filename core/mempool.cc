@@ -37,6 +37,10 @@
 #include <osv/dbg-alloc.hh>
 #include <osv/migration-lock.hh>
 #include <osv/export.h>
+#include <osv/kernel_config_fork.h>
+#if CONF_fork
+#include <osv/fork_arena.hh>
+#endif
 
 #include <osv/kernel_config_lazy_stack.h>
 #include <osv/kernel_config_lazy_stack_invariant.h>
@@ -1040,6 +1044,7 @@ namespace stats {
 // run out, malloc() fails with ENOMEM.
 // The free lists are threaded through small nodes, never through the slots:
 // a free slot has no memory mapped behind it.
+// Under CONF_fork the area is not used; see mapped_malloc_large().
 struct large_malloc_slot {
     char* addr;
     large_malloc_slot* next;
@@ -1090,6 +1095,17 @@ static_assert(sizeof(large_malloc_header) <= sizeof(page_range),
 
 static void* mapped_malloc_large(size_t size, size_t offset)
 {
+    // Under CONF_fork only an application thread gets here, since
+    // malloc_large() makes every kernel request contiguous.  Its block is
+    // mapped in its own address space, so that fork() copies it copy-on-write
+    // and the process's exit frees it.  The large malloc area is kernel
+    // memory shared by every address space, so it stays unused.
+    if (CONF_fork) {
+        void* obj = mmu::map_anon(nullptr, size, mmu::mmap_populate,
+                                  mmu::perm_read | mmu::perm_write);
+        *static_cast<size_t*>(obj) = size;
+        return obj + offset;
+    }
     unsigned order = ilog2_roundup(size);
     if (order >= large_malloc_classes) {
         errno = ENOMEM;
@@ -1127,6 +1143,11 @@ static void* mapped_malloc_large(size_t size, size_t offset)
 static void mapped_free_large(void *object)
 {
     object = align_down(object - 1, mmu::page_size);
+    if (!mmu::in_large_malloc_area(object)) {
+        // A map_anon() block, whose header holds only its size.
+        mmu::munmap(object, *static_cast<size_t*>(object));
+        return;
+    }
     auto header = static_cast<large_malloc_header*>(object);
     size_t size = header->size;
     auto slot = header->slot;
@@ -1155,14 +1176,18 @@ static void* malloc_large(size_t size, size_t alignment, bool block = true, bool
     size = align_up(size, page_size);
 
 #if CONF_fork
-    // malloc()'s heap is kernel memory, which every address space shares.
-    // A block mapped page by page in the large malloc area would not be:
-    // fork() shares the kernel's top-level page-table entries by copying
-    // them, and the area's are created on demand, so one created after a
-    // fork is missing from the address spaces that already exist.  So take
-    // every large block from the linear map, waiting for a contiguous range
-    // if need be.
-    contiguous = true;
+    // A kernel allocation must look the same from every address space, as
+    // the rest of the kernel heap does: never map it with map_anon() in the
+    // application range, which fork() clones copy-on-write, but take it
+    // from the linear map, waiting for a contiguous range if need be.  ZFS's
+    // ARC hash table is such a block: copied, a fork child's ZFS writes
+    // linked headers into its own copy, and txg_sync, walking the original,
+    // dereferenced NULL.  An application thread's own large block stays
+    // map_anon()ed, so that it is copy-on-write like the arena.
+    auto t = sched::thread::current();
+    if (fork_arena::force_kernel_heap || !t || !t->is_app()) {
+        contiguous = true;
+    }
 #endif
 
     // Map memory page by page if the request is at least a huge page and
@@ -1203,9 +1228,9 @@ static void* malloc_large(size_t size, size_t alignment, bool block = true, bool
 
     // We are deliberately executing this code here because doing it
     // in WITH_LOCK section above, would likely lead to a deadlock,
-    // as vpopulate() eventually would be pulling memory from free_page_ranges
-    // to satisfy the request and even worse this method might get
-    // called recursively.
+    // as mapping the block eventually would be pulling memory from
+    // free_page_ranges to satisfy the request and even worse this method
+    // might get called recursively.
     void* obj = mapped_malloc_large(size, offset);
     trace_memory_malloc_large(obj, requested_size, size, alignment);
     return obj;
@@ -2242,6 +2267,30 @@ static inline void* std_malloc(size_t size, size_t alignment)
     if ((ssize_t)size < 0)
         return libc_error_ptr<void *>(ENOMEM);
     void *ret;
+#if CONF_fork
+    // Fork isolation: route APPLICATION allocations to the app-slot fork arena
+    // (an ordinary COW-able anonymous mapping) instead of the identity-mapped
+    // mempool heap, so a forked child's private address space isolates the
+    // whole app heap.  Only app threads route here (kernel allocations keep
+    // using the identity heap); the decision is by caller (is_app) at malloc
+    // time, while free()/realloc() decide purely by address, so a buffer
+    // allocated by an app thread and freed by a kernel thread (or vice versa)
+    // is always handled by the allocator that owns its address range.
+    if (smp_allocator && fork_arena::ready() && !fork_arena::force_kernel_heap &&
+        sched::thread::current()->is_app()) {
+        ret = fork_arena::alloc(size, alignment);
+        if (ret) {
+#if CONF_memory_tracker
+            memory::tracker_remember(ret, size);
+#endif
+            return ret;
+        }
+        // Arena could not serve it (too large / exhausted): fall through to the
+        // normal heap.  Such an allocation is not COW-isolated, but huge
+        // allocations already go to app-slot mmap, and exhaustion is a
+        // correctness-preserving fallback, not corruption.
+    }
+#endif
     size_t minimum_size = std::max(size, memory::pool::min_object_size);
     if (smp_allocator && size <= memory::pool::max_object_size && alignment <= minimum_size) {
         unsigned n = ilog2_roundup(minimum_size);
@@ -2288,6 +2337,11 @@ void* calloc(size_t nmemb, size_t size)
 
 static size_t object_size(void *object)
 {
+#if CONF_fork
+    if (fork_arena::contains(object)) {
+        return fork_arena::usable_size(object);
+    }
+#endif
     if (!mmu::is_linear_mapped(object, 0)) {
         size_t offset = memory::large_object_offset(object);
         size_t* ret_header = static_cast<size_t*>(object);
@@ -2344,6 +2398,15 @@ void free(void* object)
     }
 #if CONF_memory_tracker
     memory::tracker_forget(object);
+#endif
+
+#if CONF_fork
+    // Fork-arena allocations live below phys_mem (so is_linear_mapped() is
+    // false for them); dispatch them by address range BEFORE the linear-map
+    // check so they never fall into the large/mmap free path.
+    if (fork_arena::contains(object)) {
+        return fork_arena::free(object);
+    }
 #endif
 
     if (!mmu::is_linear_mapped(object, 0)) {
