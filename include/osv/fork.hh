@@ -17,10 +17,10 @@
 //
 //  * fork() runs the child as an OSv thread in its own address space: the
 //    parent's private writable mappings (globals, its own stack, mmap()ed
-//    memory) are copy-on-write in both, MAP_SHARED and SysV shm stay shared,
-//    and the child inherits the parent's fds. Both return from fork() with
-//    their own local variables and return address (the classic "fork
-//    returns twice").
+//    and malloc()ed memory) are copy-on-write in both, MAP_SHARED and SysV
+//    shm stay shared, and the child inherits the parent's fds. Both return
+//    from fork() with their own local variables and return address (the
+//    classic "fork returns twice").
 //  * fork()+execve() works: the child execve()s a new program (which OSv runs
 //    as a fresh application/ELF-namespace) and the parent waitpid()s for it.
 //  * waitpid()/wait4() reap the child's exit status; SIGCHLD is raised to the
@@ -28,7 +28,7 @@
 //
 // The kernel and its heap are shared by every address space, so a child is
 // isolated from its parent's application memory, not from the kernel.
-// malloc() memory comes from that heap, so it is shared too.
+// malloc() in an application thread uses a copy-on-write arena instead.
 
 namespace osv {
 namespace fork {
