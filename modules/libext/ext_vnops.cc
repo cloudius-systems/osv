@@ -25,6 +25,7 @@
 // them minimally here instead of including the heavy headers.  The uio carries
 // the pagecache hashkey opaquely, so we never need its layout.
 #include <osv/pagealloc.hh>   // memory::alloc_page / free_page (light header)
+#include <osv/kernel_config_fork.h>
 namespace pagecache {
     struct hashkey;
     bool map_owned_read_cached_page(hashkey *key, void *page);
@@ -1695,29 +1696,59 @@ ext_map_cached_page(struct vnode *vp, struct file *fp, struct uio *uio)
 
 #define ext_seek        ((vnop_seek_t)vop_nullop)
 
+#if CONF_fork
+// An application thread calls these entry points directly, so whatever lwext4
+// allocates in them would come from the calling process's copy-on-write fork
+// arena.  But lwext4's block cache and inodes are filesystem state that every
+// address space shares, like the rest of the kernel's: a buffer from a fork
+// child's arena linked into the shared block cache would be unmapped for
+// everyone else, and the parent's own arena pages turn copy-on-write at the
+// fork, so writing them from inside a page fault takes a nested fault.  Run
+// every entry point on the identity kernel heap, as ZFS's allocator does.
+extern "C" void fork_kernel_heap_push(void);
+extern "C" void fork_kernel_heap_pop(void);
+namespace {
+struct ext_kernel_heap {
+    ext_kernel_heap() { fork_kernel_heap_push(); }
+    ~ext_kernel_heap() { fork_kernel_heap_pop(); }
+};
+template <typename F> struct ext_vop;
+template <typename R, typename... A> struct ext_vop<R (*)(A...)> {
+    template <R (*f)(A...)> static R call(A... a)
+    {
+        ext_kernel_heap kh;
+        return f(a...);
+    }
+};
+}
+#define EXT_VOP(f) ext_vop<decltype(&f)>::call<&f>
+#else
+#define EXT_VOP(f) f
+#endif
+
 struct vnops ext_vnops = {
-    ext_open,       /* open */
-    ext_close,      /* close */
-    ext_read,       /* read */
-    ext_write,      /* write */
+    EXT_VOP(ext_open),       /* open */
+    EXT_VOP(ext_close),      /* close */
+    EXT_VOP(ext_read),       /* read */
+    EXT_VOP(ext_write),      /* write */
     ext_seek,       /* seek */
-    ext_ioctl,      /* ioctl */
-    ext_fsync,      /* fsync */
-    ext_readdir,    /* readdir */
-    ext_lookup,     /* lookup */
-    ext_create,     /* create */
-    ext_remove,     /* remove */
-    ext_rename,     /* rename */
-    ext_mkdir,      /* mkdir */
-    ext_rmdir,      /* rmdir */
-    ext_getattr,    /* getattr */
-    ext_setattr,    /* setattr */
-    ext_inactive,   /* inactive */
-    ext_truncate,   /* truncate */
-    ext_link,       /* link */
-    ext_map_cached_page, /* cache (vop_cache) */
-    ext_fallocate,  /* fallocate */
-    ext_readlink,   /* read link */
-    ext_symlink,    /* symbolic link */
+    EXT_VOP(ext_ioctl),      /* ioctl */
+    EXT_VOP(ext_fsync),      /* fsync */
+    EXT_VOP(ext_readdir),    /* readdir */
+    EXT_VOP(ext_lookup),     /* lookup */
+    EXT_VOP(ext_create),     /* create */
+    EXT_VOP(ext_remove),     /* remove */
+    EXT_VOP(ext_rename),     /* rename */
+    EXT_VOP(ext_mkdir),      /* mkdir */
+    EXT_VOP(ext_rmdir),      /* rmdir */
+    EXT_VOP(ext_getattr),    /* getattr */
+    EXT_VOP(ext_setattr),    /* setattr */
+    EXT_VOP(ext_inactive),   /* inactive */
+    EXT_VOP(ext_truncate),   /* truncate */
+    EXT_VOP(ext_link),       /* link */
+    EXT_VOP(ext_map_cached_page), /* cache (vop_cache) */
+    EXT_VOP(ext_fallocate),  /* fallocate */
+    EXT_VOP(ext_readlink),   /* read link */
+    EXT_VOP(ext_symlink),    /* symbolic link */
 };
 

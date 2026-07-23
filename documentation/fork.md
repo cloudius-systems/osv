@@ -6,11 +6,11 @@ it is where OSv's performance comes from.
 
 With `CONF_fork` enabled, OSv provides `fork()` as a new OSv thread (the
 "child") that runs in its **own address space**: the parent's private writable
-mappings (globals, its stack, `mmap()`ed memory) become copy-on-write in both,
-so writes stay private to whichever side made them, while `MAP_SHARED` and
-SysV shared memory stay shared. The kernel half of the page tables is shared
-by every address space, so OSv code and the kernel heap look the same from
-all of them, and so does the memory `malloc()` returns (see below). This
+mappings (globals, its stack, `mmap()`ed and `malloc()`ed memory) become
+copy-on-write in both, so writes stay private to whichever side made them,
+while `MAP_SHARED` and SysV shared memory stay shared. The kernel half of the
+page tables is shared by every address space, so OSv code and the kernel heap
+look the same from all of them. This
 document describes what works, what does not, and why.
 
 ## Off by default: the `fork` configure flag
@@ -36,8 +36,10 @@ fork() to those who require it.
   child can unwind as deep as it likes.
 
 - **Private memory.** The child's writes to its globals, its stack and memory
-  it inherited from `mmap()` are not seen by the parent, and the parent's later
-  writes are not seen by the child.
+  it inherited from `mmap()` or `malloc()` are not seen by the parent, and the
+  parent's later writes are not seen by the child. `malloc()` in an
+  application thread serves memory from a copy-on-write arena in the
+  application range rather than from the kernel heap.
   `MAP_SHARED` mappings and SysV shared memory are the same pages in both.
 
 - **`fork()` + `execve()`.** The child calls `execve()`, which launches the
@@ -71,12 +73,6 @@ fork() to those who require it.
   fix for such binaries is to build them against OSv's own musl libc instead of
   glibc, so they take the clean per-thread-TLS path. (This was the wall stock
   glibc-built PostgreSQL hit; a musl build avoids it.)
-
-- **A private `malloc()` heap.** `malloc()` serves every block from OSv's
-  kernel heap, which every address space shares. A child that writes a block
-  it inherited changes the parent's copy too, and the parent's later writes
-  reach the child. A program that relies on fork() isolating its heap
-  (PostgreSQL's backends, for one) does not work.
 
 - **Other threads' stacks.** The stacks of the parent's other threads (and any
   `mmap(MAP_STACK)` region) are shared with the child, not copied: OSv runs

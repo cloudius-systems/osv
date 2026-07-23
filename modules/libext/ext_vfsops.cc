@@ -13,6 +13,7 @@ extern "C" {
 #include <osv/vnode.h>
 #include <osv/mount.h>
 #include <osv/debug.h>
+#include <osv/kernel_config_fork.h>
 
 void* alloc_contiguous_aligned(size_t size, size_t align);
 void free_contiguous_aligned(void* p);
@@ -310,12 +311,48 @@ extern struct vfsops ext_vfsops;
 
 // Overwrite "null" vfsops structure fields with "real"
 // functions upon loading libext.so shared object
+#if CONF_fork
+// As for the vnops (see ext_vnops.cc), run every entry point on the identity
+// kernel heap, so lwext4's filesystem state never lands in a fork arena.
+extern "C" void fork_kernel_heap_push(void);
+extern "C" void fork_kernel_heap_pop(void);
+namespace {
+struct ext_kernel_heap {
+    ext_kernel_heap() { fork_kernel_heap_push(); }
+    ~ext_kernel_heap() { fork_kernel_heap_pop(); }
+};
+}
+static int ext_mount_kh(struct mount *mp, const char *dev, int flags, const void *data)
+{
+    ext_kernel_heap kh;
+    return ext_mount(mp, dev, flags, data);
+}
+static int ext_unmount_kh(struct mount *mp, int flags)
+{
+    ext_kernel_heap kh;
+    return ext_unmount(mp, flags);
+}
+static int ext_sync_kh(struct mount *mp)
+{
+    ext_kernel_heap kh;
+    return ext_sync(mp);
+}
+static int ext_statfs_kh(struct mount *mp, struct statfs *statp)
+{
+    ext_kernel_heap kh;
+    return ext_statfs(mp, statp);
+}
+#define EXT_VFSOP(f) f##_kh
+#else
+#define EXT_VFSOP(f) f
+#endif
+
 void __attribute__((constructor)) initialize_vfsops() {
-    ext_vfsops.vfs_mount = ext_mount;
-    ext_vfsops.vfs_unmount = ext_unmount;
-    ext_vfsops.vfs_sync = ext_sync;
+    ext_vfsops.vfs_mount = EXT_VFSOP(ext_mount);
+    ext_vfsops.vfs_unmount = EXT_VFSOP(ext_unmount);
+    ext_vfsops.vfs_sync = EXT_VFSOP(ext_sync);
     ext_vfsops.vfs_vget = ((vfsop_vget_t)vfs_nullop);
-    ext_vfsops.vfs_statfs = ext_statfs;
+    ext_vfsops.vfs_statfs = EXT_VFSOP(ext_statfs);
     ext_vfsops.vfs_vnops = &ext_vnops;
     ext_debug("libext loaded!\n");
 }
