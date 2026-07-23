@@ -112,6 +112,10 @@ enum {
 void flush_tlb_local();
 /* flush tlb for all */
 void flush_tlb_all();
+/* flush tlb for all, now, including CPUs that run their idle thread
+   (flush_tlb_all, called from an application thread, lets those flush at
+   their next switch) */
+void flush_tlb_all_cpus();
 
 constexpr size_t page_size_level(unsigned level)
 {
