@@ -69,7 +69,7 @@ inter_processor_interrupt tlb_flush_ipi{IPI_TLB_FLUSH, [] {
         }
 }};
 
-void flush_tlb_all()
+static void do_flush_tlb_all(bool lazy)
 {
     static std::vector<sched::cpu*> ipis(sched::max_cpus);
 
@@ -91,7 +91,7 @@ void flush_tlb_all()
     // kernel threads do access application memory - netisr, for example,
     // wakes threads through the wait records they keep on their stacks,
     // which are mmap()ed - and must not see it through a stale translation.
-    if (sched::thread::current()->is_app()) {
+    if (lazy && sched::thread::current()->is_app()) {
         auto me = sched::cpu::current();
         // First mark every other cpu, and only after a full barrier check
         // which of them run their idle thread. With the store and exchange in
@@ -136,6 +136,16 @@ void flush_tlb_all()
             return tlb_flush_pendingconfirms.load() == 0;
     });
     tlb_flush_waiter.clear();
+}
+
+void flush_tlb_all()
+{
+    do_flush_tlb_all(true);
+}
+
+void flush_tlb_all_cpus()
+{
+    do_flush_tlb_all(false);
 }
 
 #if CONF_fork
