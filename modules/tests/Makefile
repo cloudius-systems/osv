@@ -372,6 +372,7 @@ tests += payload-exit7.so
 tests += tst-fork-cow.so
 tests += tst-fork-deep.so
 tests += tst-fork-fs-io.so
+tests += tst-fork-file-mmap.so
 internal-api-tests += tst-random-flush.so
 tests += tst-umount-release.so
 internal-api-tests += tst-umount-release.so
