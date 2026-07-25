@@ -107,12 +107,12 @@ fork() to those who require it.
   run: when they exit, their objects unload and the handlers are dropped with
   them, so none are registered when PostgreSQL, started after them, forks.
 
-- **One pid for every process.** `getpid()` returns the same pid in every
-  process, so `wait()` and `waitpid(-1)` in a child can reap any fork child in
-  the system, its own siblings included, and a child that has no children of
-  its own waits for itself instead of failing with `ECHILD`.
-  `kill(child_pid, sig)` fails with `ESRCH`, so a parent cannot signal or
-  terminate a child.
+- **Signals and child pids.** Each child has its own pid: `getpid()` returns
+  it, `wait()` and `waitpid(-1)` reap only the caller's own children, and
+  `kill(child_pid, sig)` runs the handler the child installed, in the child's
+  address space. But a signal whose action is the default and would end a
+  Linux process (`SIGTERM`, `SIGKILL` and the like) powers off OSv, not only
+  the child, so a parent cannot terminate a child with `kill()`.
 
 - **`clone()` with namespace-unshare flags** (`CLONE_NEWNS`, `CLONE_NEWPID`,
   etc.) returns `ENOSYS` - there are no namespaces to unshare.
