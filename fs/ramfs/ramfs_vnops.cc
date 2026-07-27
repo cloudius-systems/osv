@@ -405,9 +405,9 @@ ramfs_enlarge_data_buffer(struct ramfs_node *np, size_t desired_length)
     // sibling backend has no VMA/PTE there, so its read()'s uiomove memcpy
     // faults on an unmapped app-slot source page (the PG-on-OSv bulk-load
     // "page fault outside application" in ramfs read/write).  A kernel_heap_
-    // scope does NOT help: it only skips the fork arena; malloc_large still
-    // uses app-slot map_anon for huge non-contiguous requests.  So allocate the
-    // buffer as physically-contiguous IDENTITY-mapped memory (VA >=
+    // scope also keeps malloc_large() on the linear map (see force_identity
+    // there), but a large request may then wait for free memory.  So allocate
+    // the buffer as physically-contiguous IDENTITY-mapped memory (VA >=
     // 0x400000000000, in the kernel PML4 slots clone_address_space() shares
     // verbatim across every AS).  Plain free() on it dispatches by address to
     // free_large (identity path), so the existing free(data) sites are correct
