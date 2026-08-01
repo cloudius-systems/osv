@@ -203,7 +203,7 @@ ifneq ($(MAKECMDGOALS),menuconfig)
 ifeq (,$(wildcard $(out)/gen/config/kernel_conf.mk))
     $(info Generating default kernel configuration file)
 endif
-$(shell make -f conf/Makefile -j1 mode=$(mode) arch=$(arch) config 1>/dev/null)
+$(shell make -f conf/Makefile -j1 mode=$(mode) arch=$(arch) config conf_fork=$(conf_fork) 1>/dev/null)
 ifneq ($(filter-out 0,$(.SHELLSTATUS)),)
     $(error Generating the kernel configuration failed: make -f conf/Makefile config)
 endif
