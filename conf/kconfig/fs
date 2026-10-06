@@ -21,3 +21,8 @@ config fs_buffer_cache_size
 config fs_9p
   prompt "Include 9P2000.L filesystem client"
   def_bool $(shell,[ "$conf_fs_9p" = 1 ] && echo y || echo n)
+
+config fs_9p_tcp
+  prompt "Include 9P TCP transport"
+  def_bool $(shell,[ "$conf_fs_9p_tcp" = 1 ] && echo y || echo n)
+  depends on fs_9p && networking_stack
