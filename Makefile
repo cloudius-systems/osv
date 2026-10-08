@@ -2195,6 +2195,8 @@ ifneq ($(conf_networking_stack),1)
 $(error conf_fs_9p_tcp=1 needs conf_networking_stack=1: the 9P TCP transport uses the networking stack)
 endif
 fs_objs += 9p/tcp.o
+fs_objs += 9p/9p_vfsops.o
+fs_objs += 9p/9p_vnops.o
 endif
 fs_objs += zfs/zfs_null_vfsops.o
 
