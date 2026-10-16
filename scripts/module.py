@@ -111,6 +111,16 @@ def get_command_line(basic_apps):
 
 def make_cmd(cmdline, j, jobserver):
     ret = 'make ' + cmdline
+    # Pass conf_* build options as make ARGUMENTS, not just environment, so they
+    # override a module Makefile's `include conf/base.mk` (a make command-line
+    # assignment wins over one made inside an included file; an environment
+    # variable does not).  Without this, conf_locale=1 on scripts/build reaches
+    # the kernel but a module built here still sees base.mk's conf_locale=0.
+    import os as _os
+    for _v in ('conf_locale', 'conf_locale_data', 'conf_fork', 'conf_zfs'):
+        _val = _os.environ.get(_v)
+        if _val is not None:
+            ret += ' %s=%s' % (_v, _val)
     if jobserver is not None:
         ret += ' -j --jobserver-fds=' + jobserver
     elif j == '-':
@@ -218,6 +228,16 @@ def build(args):
         modules = list(module for module in resolve.get_required_modules()
                        if module.name in selected_modules
                        or set(getattr(module, 'provides', [])) & set(selected_modules))
+
+    # conf_locale_data is an option of the locale-data module, whose default
+    # is 14.  Give every module's make the value the image really ships, so
+    # that modules/tests/Makefile matches its locale tests to the image: the
+    # given value or the default when the module is in the image, and none
+    # when it is not.
+    if any(m.name == 'locale-data' for m in resolve.get_required_modules()):
+        os.environ.setdefault('conf_locale_data', '14')
+    else:
+        os.environ.pop('conf_locale_data', None)
 
     modules_to_run = resolve.get_modules_to_run()
 
