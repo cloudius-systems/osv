@@ -163,6 +163,7 @@ void classifier::remove(const ipv4_tcp_conn_id& id)
 void classifier::add(const ipv6_tcp_conn_id& id, net_channel* channel)
 {
     WITH_LOCK(_mtx) {
+        NET_SHARED_KH;
         _ipv6_tcp_channels.emplace(id, channel);
     }
 }
