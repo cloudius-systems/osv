@@ -2,18 +2,20 @@
 
 OSv is a single-address-space unikernel: all threads of all applications share
 one address space, with no MMU-enforced process isolation. This is deliberate,
-it is where OSv's performance comes from. It also means Linux `fork()`, which
-gives the child a **private copy-on-write duplicate of the parent's entire
-address space**, cannot be implemented literally.
+it is where OSv's performance comes from.
 
-OSv instead provides a **thread-backed fork() emulation** that supports the
-common, compatible subset of fork semantics. This document describes what works,
-what does not, and why.
+With `CONFIG_fork` enabled, OSv provides `fork()` as a new OSv thread (the
+"child") that runs in its **own address space**: the parent's private writable
+mappings (heap, globals, stack) become copy-on-write in both, so writes stay
+private to whichever side made them, while `MAP_SHARED` and SysV shared memory
+stay shared. The kernel half of the page tables is shared by every address
+space, so OSv code and the kernel heap look the same from all of them. This
+document describes what works, what does not, and why.
 
 ## Off by default: the `fork` configure flag
 
 All of the fork() machinery - the fork()/vfork()/execve()/waitpid()
-implementations and the private user-stack copy - is gated behind the
+implementations and the per-child address space - is gated behind the
 `CONFIG_fork` kconfig option (make variable `conf_fork`),
 which defaults to **n**. When it is disabled (the default), NONE of this code
 is compiled into the kernel: the fork object files are excluded from the build,
@@ -27,26 +29,28 @@ fork() to those who require it.
 
 - **`fork()` twin return.** `fork()` creates a new OSv thread (the "child") that
   resumes at the `fork()` call site. `fork()` returns the child's pid to the
-  parent and `0` to the child, exactly like Linux. The child runs on a **private
-  copy of the parent's user stack**, so parent and child have independent local
-  variables and call chains after the return. It resumes with the caller's
-  callee-saved registers and stack pointer, as a return from `fork()` would
-  leave them, so the caller's locals in registers and in its frame read back
-  the same in the child.
+  parent and `0` to the child, exactly like Linux. The child gets the parent's
+  user stack at the **same virtual addresses** on private pages, so saved frame
+  pointers, return addresses and pointers into the stack stay valid, and the
+  child can unwind as deep as it likes.
+
+- **Private memory.** The child's writes to its heap, globals and stack are not
+  seen by the parent, and the parent's later writes are not seen by the child.
+  `MAP_SHARED` mappings and SysV shared memory are the same pages in both.
 
 - **`fork()` + `execve()`.** The child calls `execve()`, which launches the
   requested program as a fresh OSv application (its own ELF namespace) and makes
   the child thread that program's driver; a successful `execve()` never returns,
-  as on Linux. The parent is a separate thread and is unaffected.
+  as on Linux. The thread returns to the main address space and the child's
+  address space is freed. The parent is a separate thread and is unaffected.
 
 - **`waitpid()` / `wait4()` / `wait()`.** The parent reaps a child's exit status
   (Linux-encoded, use `WIFEXITED`/`WEXITSTATUS`). `WNOHANG` is supported.
   `SIGCHLD` is raised to the parent when a child exits.
 
-- **`vfork()`.** Maps to `fork()`. Because the child already shares the parent's
-  address space, this actually matches vfork's contract ("the child borrows the
-  parent's memory until it execs or exits") more faithfully than it matches
-  fork's copy contract.
+- **`vfork()`.** Maps to `fork()`: the child gets a copy-on-write address space
+  rather than borrowing the parent's, which a correct vfork() caller cannot tell
+  apart.
 
 - **`_exit()` / `exit()` in a child** ends only that child "process" (thread /
   app) and records its status for the parent, rather than shutting down the
@@ -66,40 +70,31 @@ fork() to those who require it.
   glibc, so they take the clean per-thread-TLS path. (This was the wall stock
   glibc-built PostgreSQL hit; a musl build avoids it.)
 
-- **Memory isolation.** The child shares the parent's heap and global variables
-  (only the stack is copied). A child that **writes** to shared globals or
-  heap-allocated data expecting a private copy will affect the parent. Code that
-  only reads shared state and writes to its own fds or freshly-`malloc`'d memory
-  before `exec`/`_exit` is fine; code that mutates shared state after fork is
-  not. This cannot be fixed without adding process isolation to OSv.
+- **Other threads' stacks.** The stacks of the parent's other threads (and any
+  `mmap(MAP_STACK)` region) are shared with the child, not copied: OSv runs
+  kernel code on thread stacks with interrupts off, where a copy-on-write fault
+  is not allowed. The child is single-threaded and normally never touches them,
+  but a pointer it inherits into another thread's stack sees that thread's live
+  data.
 
-- **`fork()` as a memory snapshot** (e.g. Redis `BGSAVE`, a GC that forks to walk
-  a frozen heap). These rely on the child seeing a *frozen* copy of the parent's
-  memory at fork time. On OSv the child sees live, shared memory. This is a
-  silent behavioral difference (it cannot be detected at the syscall boundary)
-  and is **unsupported**.
-
-- **Stack-internal pointers.** Because the child's stack is a byte copy of the
-  parent's biased to a new address, a pointer stored on the stack that points
-  *into the same stack* still points at the parent's stack in the child. The
-  caller's registers are fixed up (its stack pointer, and each callee-saved
-  register that points into the copied stack, such as its frame pointer, are
-  moved into the copy), but pointers stored in memory, such as the frame
-  pointers saved further up the copy, are not. So the child is safe only in
-  the function that called `fork()`: once it returns from that function (a
-  wrapper that calls `fork()` and returns its result, such as PostgreSQL's
-  `fork_process()`), it runs on the parent's frames. The fork+exec and
-  fork+work-then-_exit patterns, where the caller of `fork()` execs or exits,
-  do not hit this.
+- **Isolation from the kernel.** Copy-on-write separates application memory
+  only. The kernel, its heap and its data structures are shared by every
+  address space, as for any OSv thread: a child is not protected from the
+  kernel, or the kernel from it, the way a Linux process is.
 
 - **`pthread_atfork()` child handlers do not run.** `fork()` runs the prepare
   handlers before it creates the child and the parent handlers after, in the
-  parent, but it does not run the child handlers. A child handler usually
-  resets state that the child got as a copy, such as a lock that the prepare
-  handler took; here the child would act on the parent's own data, on another
-  thread, while the parent runs its parent handlers. (POSIX's own example,
-  `pthread_atfork(lock, unlock, unlock)`, would unlock the parent's mutex
-  twice, from two threads.)
+  parent, but it does not run the child handlers. In a copy-on-write child a
+  mutex that a prepare handler locked is copied locked, and its owner is the
+  parent's forking thread, which the child is not: the child handler's unlock
+  would fail OSv's owner check (POSIX's own example,
+  `pthread_atfork(lock, unlock, unlock)`, aborts), and without the child
+  handler a child that later takes that mutex blocks forever. The one library
+  in an OSv image known to register handlers is OpenZFS's libuutil (its
+  `uu_lockup`, `uu_release` and `uu_release_child`), which the `zpool` and
+  `zfs` commands load. Its handlers are registered only while those commands
+  run: when they exit, their objects unload and the handlers are dropped with
+  them, so none are registered when PostgreSQL, started after them, forks.
 
 - **One pid for every process.** `getpid()` returns the same pid in every
   process, so `wait()` and `waitpid(-1)` in a child can reap any fork child in
@@ -129,17 +124,23 @@ fork() to those who require it.
   caller's registers for the fork flavor) is a planned follow-up.
 
 - **aarch64.** Not yet offered: `CONFIG_fork` depends on x86-64, so on aarch64
-  `fork()` and `vfork()` return `ENOSYS` whatever `conf_fork` says. There is no
-  aarch64 `fork_thread()` yet.
+  `fork()` and `vfork()` return `ENOSYS` whatever `conf_fork` says. The per-child
+  address space (page-table root per address space and the context-switch
+  reload) and `fork_thread()` are implemented for x86-64 only.
 
 ## Implementation
 
 - `libc/process/fork.cc` - `fork()`/`vfork()`, the child registry, and the
   `waitpid()` backend + `SIGCHLD` notification.
-- `arch/x64/fork.cc` - `fork_thread()`: allocates a fresh stack, copies the
-  parent's current user stack into it, and returns a child thread that installs
-  the copied stack, restores the caller's registers that `fork()` captured, and
-  returns `0` from `fork()`.
+- `core/mmu.cc` - `mmu::address_space` and `clone_address_space()`: copies the
+  parent's vmas into the child's address space, write-protects private
+  writable pages in both for copy-on-write, and maps the forking thread's
+  stack at the same addresses on private pages.
+- `arch/x64/fork.cc` - `fork_thread()`: creates the child thread in the new
+  address space and has it restore the caller's registers that `fork()`
+  captured and return `0` from `fork()`.
+- `arch/x64/arch-switch.hh` - the context switch loads the target thread's
+  page-table root when its address space differs from the current one.
 - `libc/process/execve.cc` - `execve()` via `osv::application::run()`.
 - `libc/process/waitpid.cc` - `wait`/`waitpid`/`wait4`.
 - `runtime.cc` - `exit()` ends a child rather than shutting down OSv.
