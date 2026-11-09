@@ -377,6 +377,7 @@ tests += tst-locale-collate.so
 tests += tst-mprotect-none.so
 tests += tst-fork.so
 tests += tst-fork-resume.so
+tests += tst-fork-ramfs.so
 tests += tst-fork-atfork.so
 tests += tst-execve.so
 tests += payload-exit7.so
