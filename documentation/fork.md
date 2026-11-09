@@ -128,8 +128,9 @@ fork() to those who require it.
   fork properly (teaching the arch `clone`/`fork` trampoline to restore the
   caller's registers for the fork flavor) is a planned follow-up.
 
-- **aarch64.** Not supported yet: there is no aarch64 `fork_thread()`, so only
-  x86-64 builds with `conf_fork=1`.
+- **aarch64.** Not yet offered: `CONFIG_fork` depends on x86-64, so on aarch64
+  `fork()` and `vfork()` return `ENOSYS` whatever `conf_fork` says. There is no
+  aarch64 `fork_thread()` yet.
 
 ## Implementation
 
