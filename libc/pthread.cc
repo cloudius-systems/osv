@@ -296,9 +296,9 @@ int pthread_key_create(pthread_key_t* key, void (*dtor)(void*))
 // atfork handlers registered via pthread_atfork()/__register_atfork().  glibc
 // and musl register these internally, so fork() must run them.  fork() in
 // libc/process/fork.cc runs the prepare handlers before it creates the child
-// and the parent handlers after.  It does not run the child handlers: the
-// child shares the parent's memory, so they would act on the parent's data
-// (see documentation/fork.md).
+// and the parent handlers after.  It does not run the child handlers: a mutex
+// that a prepare handler locked is copied into the child locked, owned by the
+// parent's forking thread, which the child is not (see documentation/fork.md).
 namespace {
 struct atfork_entry {
     void (*prepare)(void);
