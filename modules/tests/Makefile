@@ -147,6 +147,8 @@ zfs-openzfs-only-tests += tst-zfs-recordsize-mount.so
 zfs-openzfs-only-tests += tst-zfs-unlink-space.so
 zfs-openzfs-only-tests += tst-zfs-unlinked-readonly.so
 zfs-openzfs-only-tests += tst-zfs-umount-busy.so
+# Run by scripts/tests/test_fork_arc_evict.py, under --zfs-arc-max.
+zfs-openzfs-only-tests += misc-fork-arc-evict.so
 
 # OpenZFS user-space libraries needed by the dlopen("libzfs.so") tests above.
 # libsolaris.so is already resident as the mounted fs driver, so only these six.
