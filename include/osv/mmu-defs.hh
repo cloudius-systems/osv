@@ -12,6 +12,8 @@
 #include <atomic>
 #include <osv/rcu.hh>
 #include <osv/virt_to_phys.hh>
+#include <osv/kernel_config_fork.h>
+#include <osv/stack_window.hh>
 
 struct exception_frame;
 
@@ -67,9 +69,11 @@ constexpr uintptr_t debug_mem_area_base = get_mem_area_base(mem_area::debug);
 static char* const debug_base = reinterpret_cast<char*>(debug_mem_area_base);
 // The upper half of the debug area holds large malloc() blocks that are not
 // physically contiguous (see mapped_malloc_large()).  It is kernel-only and
-// not in the vma list.
+// not in the vma list.  Under CONF_fork nothing is mapped there (see
+// mapped_malloc_large()), and it ends below the stack window.
 constexpr uintptr_t large_malloc_area_base = debug_mem_area_base + mem_area_size / 2;
-constexpr uintptr_t large_malloc_area_end = debug_mem_area_base + mem_area_size;
+constexpr uintptr_t large_malloc_area_end =
+    CONF_fork ? stack_window::base : debug_mem_area_base + mem_area_size;
 static inline bool in_large_malloc_area(const void* addr)
 {
     auto a = reinterpret_cast<uintptr_t>(addr);
