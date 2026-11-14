@@ -6,6 +6,7 @@
  */
 
 #include <osv/mmu.hh>
+#include <osv/stack_window.hh>
 #include <osv/mempool.hh>
 #include <osv/sched.hh>
 #include "processor.hh"
@@ -36,6 +37,7 @@
 #include <numeric>
 #include <set>
 #include <vector>
+#include <unordered_map>
 
 #include <osv/kernel_config_memory_debug.h>
 #include <osv/kernel_config_lazy_stack.h>
@@ -1151,6 +1153,11 @@ phys virt_to_phys(void *virt)
 
 #if CONF_memory_debug
     if (virt > debug_base) {
+        return virt_to_phys_pt(virt);
+    }
+#endif
+#if CONF_fork
+    if (stack_window::contains(virt)) {
         return virt_to_phys_pt(virt);
     }
 #endif
@@ -2508,6 +2515,112 @@ void vdepopulate(void* addr, size_t size)
         operate_range(unpopulate<>(&map), addr, size);
     }
 }
+
+#if CONF_fork
+namespace stack_window {
+
+static_assert(base >> 39 > pml4_app_last && (base + size - 1) >> 39 == base >> 39,
+              "the stack window must lie in one kernel top-level slot, which fork() shares");
+static_assert(base >= debug_mem_area_base && base + size <= debug_mem_area_base + mem_area_size,
+              "the stack window must lie outside the linear map, in the debug area");
+
+static bool ready;
+static mutex window_mutex;
+static uintptr_t next = base;
+// Freed ranges, reused only for stacks of the same page count (there are only a
+// handful of stack sizes), so no coalescing is needed.
+static std::unordered_map<size_t, std::vector<uintptr_t>> free_ranges;
+
+void init()
+{
+    // The window lies in the debug area, which the debug allocator then owns.
+    if (CONF_memory_debug) {
+        return;
+    }
+    // Install the window's second-level table in the kernel root now, before
+    // any fork(): children copy their parent's top-level entries, so a table
+    // created after a fork would be invisible to the children forked earlier.
+    WITH_LOCK(page_table_high_mutex) {
+        auto pml4 = phys_cast<pt_element<3>>(kernel_pt_root_phys());
+        auto top = hw_ptep<3>::force(&pml4[base >> 39]);
+        assert(top.read().empty());   // nothing else may map this slot
+        allocate_intermediate_level(top);
+    }
+    ready = true;
+}
+
+void* alloc(size_t bytes)
+{
+    if (!ready) {
+        return nullptr;
+    }
+    // The bookkeeping below must not land in a forked caller's private heap.
+    fork_arena::kernel_heap_scope kh;
+    bytes = align_up(bytes, page_size);
+    uintptr_t va = 0;
+    WITH_LOCK(window_mutex) {
+        auto& fl = free_ranges[bytes];
+        if (!fl.empty()) {
+            va = fl.back();
+            fl.pop_back();
+        } else if (next + bytes <= base + size) {
+            va = next;
+            next += bytes;
+        }
+    }
+    if (!va) {
+        return nullptr;
+    }
+    // Map writable, non-executable 4K pages, each from alloc_page().  Fully
+    // populated: stacks are used with preemption disabled, where a fault is
+    // illegal.
+    WITH_LOCK(page_table_high_mutex) {
+        initialized_anonymous_page_provider map;
+        operate_range(populate_small<>(&map, perm_rw), reinterpret_cast<void*>(va), bytes);
+    }
+    return reinterpret_cast<void*>(va);
+}
+
+// Clear the window's 4K leaf entries and remember their pages, so they can be
+// freed only after every CPU has dropped its translations.
+class clear_window_pages : public vma_operation<allocate_intermediate_opt::no, skip_empty_opt::yes> {
+public:
+    explicit clear_window_pages(std::vector<void*>& pages) : _pages(pages) {}
+    template<int N>
+    bool page(hw_ptep<N> ptep, uintptr_t offset) {
+        assert(!pt_level_traits<N>::large_capable::value);   // always 4K pages
+        _pages.push_back(phys_to_virt(clear_pte(ptep).addr()));
+        return true;
+    }
+    unsigned nr_page_sizes(void) { return 1; }
+private:
+    std::vector<void*>& _pages;
+};
+
+void free(void* p, size_t bytes)
+{
+    fork_arena::kernel_heap_scope kh;
+    bytes = align_up(bytes, page_size);
+    std::vector<void*> pages;
+    pages.reserve(bytes / page_size);
+    WITH_LOCK(page_table_high_mutex) {
+        operate_range(clear_window_pages(pages), p, bytes);
+    }
+    // Not the lazy flush_tlb_all(): called from an application thread, it
+    // lets a CPU running its idle thread flush at its next switch, and these
+    // pages are freed now.  A stale translation left there would reach a page
+    // after it is reused.
+    flush_tlb_all_cpus();
+    for (auto pg : pages) {
+        memory::free_page(pg);
+    }
+    WITH_LOCK(window_mutex) {
+        free_ranges[bytes].push_back(reinterpret_cast<uintptr_t>(p));
+    }
+}
+
+}
+#endif
 
 void vcleanup(void* addr, size_t size)
 {
