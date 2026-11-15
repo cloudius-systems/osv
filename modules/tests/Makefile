@@ -272,6 +272,7 @@ tests += tst-locale-builtin.so
 tests += tst-locale-ctype.so
 tests += misc-ctype-dump.so
 tests += tst-mmap-cow.so
+tests += tst-listen-backlog.so
 internal-api-tests += tst-random-flush.so
 tests += tst-umount-release.so
 internal-api-tests += tst-umount-release.so
