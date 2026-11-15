@@ -210,6 +210,7 @@ tests := tst-iovcnt-guard.so tst-pthread.so misc-ramdisk.so tst-vblk.so tst-blk-
 	tst-cow-range-cover.so \
 	tst-fork-fdleak.so \
 	tst-fork-arena-freelist.so \
+	tst-reaper-unblocked.so \
 	misc-fsx.so tst-sleep.so tst-resolve.so tst-except.so \
 	misc-tcp-sendonly.so tst-tcp-nbwrite.so misc-tcp-hash-srv.so \
 	misc-loadbalance.so misc-scheduler.so tst-console.so tst-app.so \
@@ -284,6 +285,7 @@ tests += misc-idle-spin.so
 internal-api-tests += misc-idle-spin.so
 tests += tst-uid.so
 tests += tst-ipv6-nd6-race.so
+internal-api-tests += tst-reaper-unblocked.so
 
 ifeq ($(arch),aarch64)
 tests += tst-aarch64-dc-cvau.so
