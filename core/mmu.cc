@@ -495,6 +495,12 @@ static pt_element<0> cow_break_for_share(pt_element<0> *ppte)
     pt_element<0> npte = pte_mark_cow(pte, false);
     npte.set_sw_bit(pte_shared, false);
     npte.set_addr(virt_to_phys(priv), false);
+#ifdef __aarch64__
+    // The leaf's output address changes while other parent threads run, so
+    // Arm requires break-before-make, as in handle_cow_write_fault().
+    *ppte = make_empty_pte<0>();
+    flush_tlb_all();
+#endif
     *ppte = npte;
     flush_tlb_all();
     return npte;
@@ -3131,6 +3137,14 @@ static bool handle_cow_write_fault(uintptr_t addr)
                                        virt_to_phys(priv), perm_rwx);
     npte = pte_mark_cow(npte, false);
     npte.set_writable(true);
+#ifdef __aarch64__
+    // The new entry changes the page's output address, so Arm requires
+    // break-before-make: drop the old entry from every CPU first.  Without
+    // it a CPU can keep the old read-only entry for loads while its stores
+    // use the new one, and read back an older value than it last stored.
+    pt[i0] = make_empty_pte<0>();
+    flush_tlb_as(current_address_space(), addr, page_size);
+#endif
     pt[i0] = npte;
     flush_tlb_as(current_address_space(), addr, page_size);
     return true;
