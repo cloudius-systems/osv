@@ -27,6 +27,8 @@
 #include <osv/sched.hh>
 #include <osv/fork.hh>
 
+// Prepares the child thread for user code (defined in libc/pthread.cc).
+extern "C" void __osv_fork_child_start();
 
 sched::thread *fork_thread(void *caller_ret, void *caller_sp,
                            void *resume_ctx, void **out_stack_to_free)
@@ -99,6 +101,7 @@ sched::thread *fork_thread(void *caller_ret, void *caller_sp,
         if (parent_app_tcb) {
             arch::set_fsbase(parent_app_tcb);
         }
+        __osv_fork_child_start();
         // Restore the caller's callee-saved registers and stack pointer and
         // resume in fork()'s caller with return value 0.  All loads are based
         // off rax, which holds the address of a local copy of the context and
