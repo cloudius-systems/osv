@@ -11,6 +11,15 @@
 #include "pipe_buffer.hh"
 
 #include <osv/poll.h>
+#include <osv/fork_arena.hh>
+
+#if CONF_fork
+// The queue's blocks are shared by every process that holds the pipe, so they
+// must be identity memory whichever process's thread grows or frees them.
+#define PIPE_KH() fork_arena::kernel_heap_scope _pipe_kh
+#else
+#define PIPE_KH() do {} while (0)
+#endif
 
 #include <algorithm>
 
@@ -29,7 +38,9 @@ void pipe_buffer::detach_receiver()
 {
     // Files nobody will receive now are released after mtx is dropped:
     // closing a passed file can detach another pipe_buffer, or this one if
-    // an end of this pair was passed over it.
+    // an end of this pair was passed over it.  A deque allocates even when
+    // empty, and unread's blocks become the shared passed.
+    PIPE_KH();
     std::deque<rights_record> unread;
     std::lock_guard<mutex> guard(mtx);
     if (receiver) {
@@ -113,6 +124,7 @@ int pipe_buffer::read(uio* data, bool nonblock, rights* files)
     if (!data->uio_resid) {
         return 0;
     }
+    PIPE_KH();
     // The files of the bytes read; released after mtx is dropped when
     // nobody asked for them (see detach_receiver()).
     rights taken;
@@ -184,6 +196,7 @@ int pipe_buffer::write(uio* data, bool nonblock, const rights& files)
     if (!data->uio_resid) {
         return 0;
     }
+    PIPE_KH();
     WITH_LOCK(mtx) {
         // A write() smaller than PIPE_BUF (=4096 in Linux) will not be split
         // (i.e., will be "atomic"): For such a small write, we need to wait
