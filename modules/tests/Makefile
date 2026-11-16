@@ -372,6 +372,7 @@ tests += tst-fork-resume.so
 tests += tst-fork-atfork.so
 tests += tst-execve.so
 tests += payload-exit7.so
+tests += tst-fork-pthread-self.so
 internal-api-tests += tst-random-flush.so
 tests += tst-umount-release.so
 internal-api-tests += tst-umount-release.so
