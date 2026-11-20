@@ -384,6 +384,7 @@ internal-api-tests += tst-fork-xcpu-free.so
 tests += tst-fork-pthread-self.so
 tests += tst-fork-nested.so
 tests += tst-fork-shared-ro.so
+tests += tst-fork-stack-reshare.so
 internal-api-tests += tst-random-flush.so
 tests += tst-umount-release.so
 internal-api-tests += tst-umount-release.so
