@@ -282,6 +282,7 @@ tests += tst-locale-data.so
 tests += misc-locale-dump.so
 tests += tst-listen-backlog.so
 tests += tst-rename-dentry-path.so
+tests += tst-fchdir.so
 internal-api-tests += tst-random-flush.so
 tests += tst-umount-release.so
 internal-api-tests += tst-umount-release.so
