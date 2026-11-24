@@ -290,6 +290,7 @@ tests += misc-locale-dump.so
 tests += tst-listen-backlog.so
 tests += tst-listen-close-queued.so
 tests += tst-listen-close-load.so
+tests += tst-rename-dentry-path.so
 internal-api-tests += tst-random-flush.so
 tests += tst-umount-release.so
 internal-api-tests += tst-umount-release.so
