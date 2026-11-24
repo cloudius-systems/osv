@@ -2305,7 +2305,9 @@ endif
 
 bootfs_dep := scripts/mkbootfs.py $(bootfs_manifest) $(bootfs_manifest_dep) $(out)/libenviron.so
 ifeq ($(fs),ext)
-bootfs_dep += $(out)/modules/libext/libext.so
+# bootfs_ext.manifest.skel puts both libraries in the bootfs.
+bootfs_dep += $(out)/modules/libext/libext.so \
+	$(out)/modules/lwext4/src/liblwext4.so
 else
 ifeq ($(fs),zfs)
 bootfs_dep += $(tools:%=$(out)/%) $(out)/libsolaris.so
