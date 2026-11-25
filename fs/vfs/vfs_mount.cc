@@ -282,8 +282,8 @@ found:
      *
      * Not every holder has a dentry: the page cache keeps a bare vnode
      * reference for dirty shared pages after munmap() and close(). Only
-     * filesystems that check m_count themselves (bsd ZFS, NFS) refuse
-     * that case; ext, openzfs and virtiofs do not.
+     * filesystems that check m_count themselves (bsd ZFS, OpenZFS, NFS)
+     * refuse that case; ext and virtiofs do not.
      *
      * MNT_FORCE keeps its existing meaning: unmount_rootfs() relies on it
      * at shutdown, when loaded objects still hold their files open.
