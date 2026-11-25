@@ -742,12 +742,32 @@ zfs_osv_mount(struct mount *mp, const char *dev, int flags, const void *data)
 static int
 zfs_osv_unmount(struct mount *mp, int flags)
 {
-	(void) flags;
 	zfsvfs_t *zfsvfs = mp->m_data;
 	int error;
 
 	if (zfsvfs == NULL)
 		return (0);
+
+	/*
+	 * Refuse an unforced unmount while any vnode other than the root's is
+	 * alive, as bsd ZFS does.  sys_umount2() only checks for dentries and
+	 * lookups in progress, but a vnode can live without a dentry: the page
+	 * cache keeps a vnode for a page written through a MAP_SHARED mapping
+	 * until it evicts the page, and vrele() still has a vnode it is about
+	 * to inactivate.  The drain below would free their znodes, and the
+	 * mount would be freed after it, under them.
+	 *
+	 * Every vnode keeps the mount busy (vget()'s vfs_busy()) until vrele()
+	 * has inactivated it.  No vnode can appear after this check: a vnode of
+	 * the mount is made only by a lookup or an operation on the mount, and
+	 * sys_umount2() refused the unmount if one holds the mount, and keeps
+	 * new lookups out until it is done (they need mount_lock, which it
+	 * holds).  The acquire load pairs with the release in vfs_unbusy(), so
+	 * a count seen dropped means the vnode was inactivated.
+	 */
+	if (!(flags & MNT_FORCE) &&
+	    __atomic_load_n(&mp->m_count, __ATOMIC_ACQUIRE) > 1)
+		return (SET_ERROR(EBUSY));
 
 	if ((error = zfs_enter(zfsvfs, FTAG)) != 0)
 		return (error);
