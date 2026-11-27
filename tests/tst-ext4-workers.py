@@ -39,8 +39,13 @@ using mutex_t = pthread_mutex_t;
 static void mutex_init(mutex_t* m) { assert(!pthread_mutex_init(m, nullptr)); }
 static void free_contiguous_aligned(void* p) { free(p); }
 static void* alloc_contiguous_aligned(size_t n, size_t) { return malloc(n); }
-struct ext4_fs {};
-struct ext4_inode_ref {};
+static void mutex_lock(mutex_t* m) { assert(!pthread_mutex_lock(m)); }
+static void mutex_unlock(mutex_t* m) { assert(!pthread_mutex_unlock(m)); }
+struct ext4_fs { int sb; };
+struct ext4_inode { uint64_t size; };
+struct ext4_inode_ref { ext4_inode* inode; };
+struct mount { void* m_data; };
+struct vnode { mount* v_mount; uint32_t v_ino; void* v_data; };
 struct auto_inode_ref {
     ext4_inode_ref _ref;
     int _r = 0;
@@ -58,6 +63,26 @@ static int ext_internal_read(ext4_fs*, ext4_inode_ref*, uint64_t,
     ++completed;
     return 0;
 }
+static bool inode_error;
+static ext4_inode inode{1048576};
+static int ext4_fs_get_inode_ref(ext4_fs*, uint32_t, ext4_inode_ref* ref) {
+    if (entered != completed) {
+        fprintf(stderr, "FAIL: inode accessed for truncation with live prefetch read\n");
+        abort();
+    }
+    ref->inode = &inode;
+    return inode_error ? EIO : 0;
+}
+static int ext4_fs_put_inode_ref(ext4_inode_ref*) { return 0; }
+static uint64_t ext4_inode_get_size(int*, ext4_inode* i) { return i->size; }
+static int ext4_fs_truncate_inode(ext4_inode_ref* ref, uint64_t size) {
+    ref->inode->size = size;
+    return 0;
+}
+static int ext_internal_write(ext4_fs*, ext4_inode_ref*, uint64_t,
+                              void*, size_t, size_t*) { return EIO; }
+#define CONFIG_MAX_TRUNCATE_SIZE 262144
+#define ext_debug(...)
 static unsigned fail_mask, attempts, started;
 static std::atomic<unsigned> exited{0};
 struct proc;
@@ -92,10 +117,13 @@ static int wait_cond(pthread_cond_t* cv, pthread_mutex_t* m) {
 #define pthread_cond_wait wait_cond
 '''
 body = section('static const size_t   RA_WINDOW', '\ntypedef\tstruct vnode')
-body += section('static void ext_prefetch_worker(', '\n// Drop the whole ring')
+body += section('static void ext_prefetch_worker(', '\n// Copy read_amt')
+body += section('static int\next_trunc_inode(', '\nstatic int\next_dir_trunc')
 suffix = r'''
 int main(int argc, char** argv) {
-    assert(argc == 2);
+    (void)mutex_lock;
+    (void)mutex_unlock;
+    assert(argc == 2 || argc == 3);
     fail_mask = strtoul(argv[1], nullptr, 0);
     unsigned expected = 0;
     for (unsigned i = 0; i < RA_WORKERS; ++i)
@@ -119,6 +147,22 @@ int main(int argc, char** argv) {
     while (entered.load() != std::min(expected, jobs)) std::this_thread::yield();
     assert(!release_read); // a read completes only once teardown waits for it
     release_cv = &ra_done_cv;
+    if (argc == 3) {
+        // Truncation through the vnode drains the ring before it touches the
+        // inode (the inode stub aborts if a read is still running).
+        assert(expected);
+        mount mp{&fs};
+        vnode vp{&mp, 17, v};
+        inode_error = atoi(argv[2]);
+        bool updated = false;
+        int r = ext_trunc_vnode(&vp, 0, &updated);
+        assert(r == (inode_error ? EIO : 0));
+        assert(completed == jobs && v->inflight == 0);
+        for (unsigned i = 0; i < RA_WINDOWS; ++i)
+            assert(v->win_state[i] == RA_EMPTY);
+        assert(!v->ring_active);
+        if (!inode_error) assert(inode.size == 0 && updated);
+    }
     delete v; // actual production destructor: waits, then frees the buffers
     assert(completed == jobs);
     ext_ra_stop();
@@ -142,4 +186,11 @@ with tempfile.TemporaryDirectory(prefix='tst-ext4-workers-') as tmp:
         p = subprocess.run([str(exe), str(mask)], timeout=15)
         if p.returncode:
             failed.append(mask)
-    assert not failed, f'Worker lifecycle failed for masks {failed}'
+    for error in range(2):
+        # A full ring with one running read and the rest queued (a single
+        # surviving worker) and with four running: both must drain.
+        for mask in (0, 14):
+            p = subprocess.run([str(exe), str(mask), str(error)], timeout=15)
+            if p.returncode:
+                failed.append(f'truncate mask={mask} error={error}')
+    assert not failed, f'Worker lifecycle failed for cases {failed}'
