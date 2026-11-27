@@ -1,0 +1,35 @@
+Bound a directory index's entry count before its checksum
+
+Backport from Aladdin-R-D/lwext4 commit 2760ed2080 (Alexander Shvedov),
+the ext4_dir_idx.c part only: ext4_dir_dx_csum_verify() and
+ext4_dir_set_dx_csum() checked that the on-disk limit fits into the block
+but not that count does not exceed limit, and the checksum length is
+computed from count.  On a crafted metadata_csum image the crc32c then
+read past the block buffer.  Reported as gkostka/lwext4 issue #169
+(CVE-2026-138368); not fixed in gkostka/lwext4 when this was written.
+
+Applies after 0003.
+
+--- a/src/ext4_dir_idx.c
++++ b/src/ext4_dir_idx.c
+@@ -300,6 +300,11 @@
+ 			/* There is no space to hold the checksum */
+ 			return true;
+ 		}
++		/* count must not exceed limit, the checksummed area would go
++		 * beyond the dx entries otherwise */
++		if (cnt > limit)
++			return false;
++
+ 		t = (void *)(((struct ext4_dir_idx_entry *)climit) + limit);
+ 
+ 		uint32_t c;
+@@ -333,6 +338,8 @@
+ 			/* There is no space to hold the checksum */
+ 			return;
+ 		}
++		if (count > limit)
++			return;
+ 
+ 		t = (void *)(((struct ext4_dir_idx_entry *)climit) + limit);
+ 		t->checksum = to_le32(ext4_dir_dx_checksum(inode_ref, dirent,
