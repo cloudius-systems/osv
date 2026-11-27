@@ -1,0 +1,179 @@
+Refuse a new directory index block that the addition already holds
+
+Backport from gkostka/lwext4 PR #176, commit
+399eff13475573fe054c61d5f16f9204ab310e21 ("ext4_dir_idx: refuse a new
+block of the tree that the addition holds"), the ext4_dir_idx.c part
+only; its tests are not carried.
+
+A damaged block bitmap can say that a block of an htree directory is
+free, and the allocator then hands it out as the directory's next
+block.  When that is an index node of the addition's path or the leaf
+it splits, filling the new block overwrites the block in use: a split
+wrote the leaf's entries over the root, and ext4_dir_dx_insert_entry()
+moved index entries by a count read from a file name (a heap buffer
+overflow).  ext4_dir_dx_append_block() now appends the block for a
+split and for a new index node, and refuses one that the path or the
+leaf already has with EIO, before anything is written to it; the
+directory keeps its size, and the block stays allocated, mapped past
+the end.
+
+When ext4_dir_dx_split_index() failed, ext4_dir_dx_add_entry() also
+called ext4_block_set() on the leaf block, which had not been read yet,
+so a create or rename in a directory whose index root is full, on a
+full disk, aborted.  It now releases the path only.
+
+Applies after 0005.
+
+diff --git a/src/ext4_dir_idx.c b/src/ext4_dir_idx.c
+index 1319cde..10c3021 100644
+--- a/src/ext4_dir_idx.c
++++ b/src/ext4_dir_idx.c
+@@ -890,16 +890,66 @@ ext4_dir_dx_insert_entry(struct ext4_inode_ref *inode_ref __unused,
+ 	ext4_trans_set_block_dirty(index_block->b.buf);
+ }
+ 
++/**@brief Append a block to the directory for its index tree (the new leaf
++ *        of a split, or a new index node) and get it without reading it.
++ *        A damaged block bitmap can say that a block of the tree is free,
++ *        and the allocator then hands it out. If it is one this addition
++ *        holds, an index node of the path or the leaf, filling the new
++ *        block overwrites it while it is in use (a split wrote directory
++ *        entries over the root, whose count then sized a memmove). Such a
++ *        block is refused with EIO, and the directory keeps its size:
++ *        readers see it as it was. The block stays allocated (it is in
++ *        use), mapped past the end.
++ * @param ino_ref Directory i-node
++ * @param dx_blks Path from the root (dx_blks[0])
++ * @param dx_blk  Last index node of the path
++ * @param leaf    The leaf the addition goes to
++ * @param b       Output: the new block
++ * @param iblk    Output: its logical number
++ * @return Error code*/
++static int ext4_dir_dx_append_block(struct ext4_inode_ref *ino_ref,
++				    struct ext4_dir_idx_block *dx_blks,
++				    struct ext4_dir_idx_block *dx_blk,
++				    ext4_fsblk_t leaf, struct ext4_block *b,
++				    uint32_t *iblk)
++{
++	struct ext4_sblock *sb = &ino_ref->fs->sb;
++	uint64_t size = ext4_inode_get_size(sb, ino_ref->inode);
++	struct ext4_dir_idx_block *it;
++	bool held = false;
++	ext4_fsblk_t fblk;
++	int r;
++
++	r = ext4_fs_append_inode_dblk(ino_ref, &fblk, iblk);
++	if (r != EOK)
++		return r;
++
++	for (it = dx_blks; it <= dx_blk; it++)
++		held |= it->b.lb_id == fblk;
++	if (held || fblk == leaf) {
++		ext4_dbg(DEBUG_DIR_IDX, DBG_WARN "New block %" PRIu64
++			 " of i-node %" PRIu32 " is in use by its index\n",
++			 fblk, ino_ref->index);
++		ext4_inode_set_size(ino_ref->inode, size);
++		ino_ref->dirty = true;
++		return EIO;
++	}
++
++	return ext4_trans_block_get_noread(ino_ref->fs->bdev, b, fblk);
++}
++
+ /**@brief Split directory entries to two parts preventing node overflow.
+  * @param inode_ref      Directory i-node
+  * @param hinfo          Hash info
+  * @param old_data_block Block with data to be split
++ * @param dx_blks        Path from the root to index_block
+  * @param index_block    Block where index entries are located
+  * @param new_data_block Output value for newly allocated data block
+  */
+ static int ext4_dir_dx_split_data(struct ext4_inode_ref *inode_ref,
+ 				  struct ext4_hash_info *hinfo,
+ 				  struct ext4_block *old_data_block,
++				  struct ext4_dir_idx_block *dx_blks,
+ 				  struct ext4_dir_idx_block *index_block,
+ 				  struct ext4_block *new_data_block)
+ {
+@@ -969,19 +1019,11 @@ static int ext4_dir_dx_split_data(struct ext4_inode_ref *inode_ref,
+ 	      ext4_dir_dx_entry_comparator);
+ 
+ 	/* Allocate new block for store the second part of entries */
+-	ext4_fsblk_t new_fblock;
+ 	uint32_t new_iblock;
+-	rc = ext4_fs_append_inode_dblk(inode_ref, &new_fblock, &new_iblock);
+-	if (rc != EOK) {
+-		ext4_free(sort);
+-		ext4_free(entry_buffer);
+-		return rc;
+-	}
+-
+-	/* Load new block */
+ 	struct ext4_block new_data_block_tmp;
+-	rc = ext4_trans_block_get_noread(inode_ref->fs->bdev, &new_data_block_tmp,
+-				   new_fblock);
++	rc = ext4_dir_dx_append_block(inode_ref, dx_blks, index_block,
++				      old_data_block->lb_id,
++				      &new_data_block_tmp, &new_iblock);
+ 	if (rc != EOK) {
+ 		ext4_free(sort);
+ 		ext4_free(entry_buffer);
+@@ -1076,13 +1118,15 @@ static int ext4_dir_dx_split_data(struct ext4_inode_ref *inode_ref,
+  * @param ino_ref Directory i-node
+  * @param dx_blks Array with path from root to leaf node
+  * @param dxb  Leaf block to be split if needed
++ * @param leaf The leaf the addition goes to
+  * @return Error code
+  */
+ static int
+ ext4_dir_dx_split_index(struct ext4_inode_ref *ino_ref,
+ 			struct ext4_dir_idx_block *dx_blks,
+ 			struct ext4_dir_idx_block *dxb,
+-			struct ext4_dir_idx_block **new_dx_block)
++			struct ext4_dir_idx_block **new_dx_block,
++			ext4_fsblk_t leaf)
+ {
+ 	struct ext4_sblock *sb = &ino_ref->fs->sb;
+ 	struct ext4_dir_idx_entry *e;
+@@ -1120,15 +1164,10 @@ ext4_dir_dx_split_index(struct ext4_inode_ref *ino_ref,
+ 			return ENOSPC;
+ 
+ 		/* Add new block to directory */
+-		ext4_fsblk_t new_fblk;
+ 		uint32_t new_iblk;
+-		r = ext4_fs_append_inode_dblk(ino_ref, &new_fblk, &new_iblk);
+-		if (r != EOK)
+-			return r;
+-
+-		/* load new block */
+ 		struct ext4_block b;
+-		r = ext4_trans_block_get_noread(ino_ref->fs->bdev, &b, new_fblk);
++		r = ext4_dir_dx_append_block(ino_ref, dx_blks, dxb, leaf, &b,
++					     &new_iblk);
+ 		if (r != EOK)
+ 			return r;
+ 
+@@ -1296,9 +1335,10 @@ int ext4_dir_dx_add_entry(struct ext4_inode_ref *parent,
+ 	 * Check if there is needed to split index node
+ 	 * (and recursively also parent nodes)
+ 	 */
+-	r = ext4_dir_dx_split_index(parent, dx_blks, dx_blk, &dx_blk);
++	r = ext4_dir_dx_split_index(parent, dx_blks, dx_blk, &dx_blk,
++				    leaf_block_addr);
+ 	if (r != EOK)
+-		goto release_target_index;
++		goto release_index; /* target_block is not loaded yet */
+ 
+ 	struct ext4_block target_block;
+ 	r = ext4_trans_block_get(fs->bdev, &target_block, leaf_block_addr);
+@@ -1323,8 +1363,8 @@ int ext4_dir_dx_add_entry(struct ext4_inode_ref *parent,
+ 
+ 	/* Split entries to two blocks (includes sorting by hash value) */
+ 	struct ext4_block new_block;
+-	r = ext4_dir_dx_split_data(parent, &hinfo, &target_block, dx_blk,
+-				    &new_block);
++	r = ext4_dir_dx_split_data(parent, &hinfo, &target_block, dx_blks,
++				   dx_blk, &new_block);
+ 	if (r != EOK) {
+ 		rc2 = r;
+ 		goto release_target_index;

@@ -1,0 +1,51 @@
+Bound the last block group's block count before marking its bitmap
+
+From the same Aladdin-R-D/lwext4 commit 2760ed2080 (Alexander Shvedov),
+adapted to 0002's version of ext4_fs_init_block_bitmap().  For the last
+group, group_blocks is blocks_count - first_data_block - blocks_per_group
+* (groups - 1), cast to 32 bits with no check, and
+ext4_fs_mark_bitmap_end(group_blocks, block_size * 8, ...) took signed
+ints.  A superblock that passes 0002's checks (for example 1 KiB blocks,
+blocks_per_group 8192, blocks_count 8193, first_data_block 2) makes the
+count wrap to 0xffffffff, and the bitmap tail memset() then writes far
+outside the block buffer.  Refuse a count larger than the bitmap with
+EIO, as the fork does, and make ext4_fs_mark_bitmap_end() unsigned.
+Reported as gkostka/lwext4 issue #172 (CVE-2026-138370); not fixed in
+gkostka/lwext4 when this was written.
+
+Applies after 0004.
+
+--- a/src/ext4_fs.c
++++ b/src/ext4_fs.c
+@@ -269,14 +269,15 @@
+  *          need to use it within a single byte (to ensure we get endianness right).
+  *          We can use memset for the rest of the bitmap as there are no other users.
+  */
+-static void ext4_fs_mark_bitmap_end(int start_bit, int end_bit, void *bitmap)
++static void ext4_fs_mark_bitmap_end(uint32_t start_bit, uint32_t end_bit,
++				    void *bitmap)
+ {
+-	int i;
++	uint32_t i;
+ 
+ 	if (start_bit >= end_bit)
+ 		return;
+ 
+-	for (i = start_bit; (unsigned)i < ((start_bit + 7) & ~7UL); i++)
++	for (i = start_bit; i < ((start_bit + 7) & ~7U); i++)
+ 		ext4_bmap_bit_set(bitmap, i);
+ 
+ 	if (i < end_bit)
+@@ -372,6 +373,12 @@
+ 		group_blocks = ext4_get32(sb, blocks_per_group);
+ 	}
+ 
++	/* The group can not have more blocks than its bitmap has bits */
++	if (group_blocks > bitmap_bits) {
++		rc = EIO;
++		goto fail;
++	}
++
+ 	bool in_bg;
+ 	in_bg = ext4_block_in_group(sb, bmp_blk, bg_ref->index);
+ 	if (!flex_bg || in_bg) {
