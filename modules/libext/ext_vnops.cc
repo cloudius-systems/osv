@@ -1152,14 +1152,12 @@ ext_rename(struct vnode *sdvp, struct vnode *svp, char *snm,
 
     int r = EOK;
     if (tvp) {
-        // Remove destination file, first ... if exists
+        // Remove the file or empty directory that the rename replaces, as
+        // unlink() or rmdir() would: drop its link count, and free its inode
+        // and blocks when its vnode is released (ext_inactive()), not now,
+        // in case it is still open.
         ext_debug("rename removing %s from the target directory\n", tnm);
-        auto_inode_ref target_dir(fs, tdvp->v_ino);
-        if (target_dir._r != EOK) {
-            return target_dir._r;
-        }
-        /* Remove entry from target directory */
-        r = ext4_dir_remove_entry(&target_dir._ref, tnm, strlen(tnm));
+        r = ext_dir_remove_entry(tdvp, tvp, tnm);
         if (r != EOK) {
             return r;
         }
