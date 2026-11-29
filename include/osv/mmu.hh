@@ -189,6 +189,7 @@ private:
 
 class shm_file final : public special_file {
     size_t _size;
+    ino_t _ino;
     std::unordered_map<uintptr_t, void*> _pages;
     void* page(uintptr_t hp_off);
 public:

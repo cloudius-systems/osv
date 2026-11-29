@@ -2240,10 +2240,19 @@ bool shm_file::put_page(void *addr, uintptr_t offset, hw_ptep<1> ptep) {
     return false;
 }
 
-shm_file::shm_file(size_t size, int flags) : special_file(flags, DTYPE_UNSPEC), _size(size) {}
+// Give each shared-memory object its own inode number, so that two
+// objects don't look like the same file to code that compares st_dev and
+// st_ino (and in /proc/self/maps).
+static std::atomic<ino_t> shm_next_ino{1};
+
+shm_file::shm_file(size_t size, int flags)
+    : special_file(flags, DTYPE_UNSPEC), _size(size), _ino(shm_next_ino++) {}
 
 int shm_file::stat(struct stat* buf)
 {
+    memset(buf, 0, sizeof(*buf));
+    buf->st_mode = S_IFREG;
+    buf->st_ino = _ino;
     buf->st_size = _size;
     return 0;
 }
@@ -2384,7 +2393,7 @@ std::string procfs_maps()
             char read    = vma.perm() & perm_read  ? 'r' : '-';
             char write   = vma.perm() & perm_write ? 'w' : '-';
             char execute = vma.perm() & perm_exec  ? 'x' : '-';
-            char priv    = 'p';
+            char priv    = vma.flags() & mmap_shared ? 's' : 'p';
             output += osv::sprintf("%lx-%lx %c%c%c%c ", vma.start(), vma.end(), read, write, execute, priv);
             if (vma.flags() & mmap_file) {
                 const file_vma &f_vma = static_cast<file_vma&>(vma);
