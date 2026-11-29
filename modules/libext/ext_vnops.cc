@@ -1101,6 +1101,12 @@ ext_dir_remove_entry(struct vnode *dvp, struct vnode *vp, char *name)
         return r;
     }
 
+    // A directory's ".." entry was a link to the parent (see ext_dir_link()).
+    if (inode_type == EXT4_INODE_MODE_DIRECTORY) {
+        ext4_fs_inode_links_count_dec(&parent._ref);
+        parent._ref.dirty = true;
+    }
+
     // Don't free the inode, or a file's data, until its vnode is released
     // (ext_inactive()). A file removed while open must keep its data until
     // it is closed. And while any vnode for the inode exists, a new file must
@@ -1223,8 +1229,14 @@ ext_rename(struct vnode *sdvp, struct vnode *svp, char *snm,
 #endif
         }
 
-        ext4_fs_inode_links_count_inc(&dest_dir._ref);
-        dest_dir._ref.dirty = true;
+        // The directory's ".." link moves from the old parent to the new
+        // one. Within the same directory, the parent's link count stays.
+        if (sdvp != tdvp) {
+            ext4_fs_inode_links_count_inc(&dest_dir._ref);
+            dest_dir._ref.dirty = true;
+            ext4_fs_inode_links_count_dec(&src_dir._ref);
+            src_dir._ref.dirty = true;
+        }
     }
 
     /* Remove old entry from the source directory */

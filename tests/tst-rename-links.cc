@@ -8,7 +8,9 @@
 // Checks the link counts that rename() leaves behind when it replaces an
 // existing file. The replaced file loses the link, so its inode is freed
 // once nothing uses it, and a descriptor still open on it keeps reading
-// its data. Passes on Linux too:
+// its data. Also checks a directory's link count, which counts its
+// subdirectories (each one's ".." entry), across rmdir() and rename() of
+// a subdirectory. Passes on Linux too:
 //   g++ tests/tst-rename-links.cc -o /tmp/tst-rename-links && /tmp/tst-rename-links /tmp
 
 #include <fcntl.h>
@@ -85,9 +87,37 @@ int main(int argc, char** argv)
     report(rename(path("s").c_str(), path("h1").c_str()) == 0, "rename s over h1");
     report(links(path("h2")) == 1, "h2 has one link left");
 
+    // Check that rmdir() of a subdirectory gives back the link that its
+    // ".." entry made to the parent.
+    mkdir(path("d").c_str(), 0755);
+    mkdir(path("d/sub").c_str(), 0755);
+    report(links(path("d")) == 3, "a directory with one subdirectory has three links");
+    rmdir(path("d/sub").c_str());
+    report(links(path("d")) == 2, "after rmdir() of the subdirectory, two links");
+
+    // Check that moving a subdirectory to another directory moves the link.
+    mkdir(path("e").c_str(), 0755);
+    mkdir(path("d/m").c_str(), 0755);
+    report(rename(path("d/m").c_str(), path("e/m").c_str()) == 0, "rename d/m to e/m");
+    report(links(path("d")) == 2 && links(path("e")) == 3,
+           "the moved directory's link moved from d to e");
+
+    // Check that renaming a subdirectory within its directory keeps the
+    // parent's link count.
+    report(rename(path("e/m").c_str(), path("e/m2").c_str()) == 0, "rename e/m to e/m2");
+    report(links(path("e")) == 3, "a rename within e keeps its link count");
+
+    // Check that a directory that rename() replaces gives back its link.
+    mkdir(path("e/x").c_str(), 0755);
+    report(rename(path("e/m2").c_str(), path("e/x").c_str()) == 0, "rename e/m2 over empty e/x");
+    report(links(path("e")) == 3, "replacing a subdirectory keeps e's link count");
+
     unlink(path("old").c_str());
     unlink(path("h1").c_str());
     unlink(path("h2").c_str());
+    rmdir(path("e/x").c_str());
+    rmdir(path("e").c_str());
+    rmdir(path("d").c_str());
     rmdir(base.c_str());
     printf("SUMMARY: %d tests, %d failures\n", tests, fails);
     return fails != 0;
