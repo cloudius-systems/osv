@@ -12,6 +12,7 @@ import argparse
 import re
 import json
 import tempfile
+import tarfile
 from datetime import datetime
 
 verbose = False
@@ -180,10 +181,11 @@ def find_firecracker(dirname, arch):
         firecracker_path = os.environ.get('FIRECRACKER_PATH')
 
     # And offer to install if not found
-    firecracker_version = 'v0.23.0'
+    firecracker_version = 'v1.18.0'
     if not os.path.exists(firecracker_path):
         url_base = 'https://github.com/firecracker-microvm/firecracker/releases/download'
-        download_url = '%s/%s/firecracker-%s-%s' % (url_base, firecracker_version, firecracker_version, arch)
+        # Since Firecracker 1.0, a release is a tarball of all its executables
+        download_url = '%s/%s/firecracker-%s-%s.tgz' % (url_base, firecracker_version, firecracker_version, arch)
         answer = input("Firecracker executable has not been found under %s. "
                            "Would you like to download it from %s and place it under %s? [y|n]" %
                            (firecracker_path, download_url, firecracker_path))
@@ -194,11 +196,17 @@ def find_firecracker(dirname, arch):
         directory = os.path.dirname(firecracker_path)
         if not os.path.exists(directory):
             os.mkdir(directory)
-        download_path = firecracker_path + '.download'
-        ret = subprocess.call(['wget', download_url, '-O', download_path])
+        tarball_path = firecracker_path + '.tgz'
+        ret = subprocess.call(['wget', download_url, '-O', tarball_path])
         if ret != 0:
             print('Failed to download %s!' % download_url)
             exit(-1)
+
+        download_path = firecracker_path + '.download'
+        executable = 'release-%s-%s/firecracker-%s-%s' % (firecracker_version, arch, firecracker_version, arch)
+        with tarfile.open(tarball_path) as tarball, open(download_path, 'wb') as f:
+            f.write(tarball.extractfile(executable).read())
+        os.unlink(tarball_path)
 
         subprocess.call(["strip", "-o", firecracker_path, download_path])
         os.chmod(firecracker_path, stat.S_IRUSR | stat.S_IXUSR)
