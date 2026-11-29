@@ -68,14 +68,17 @@ void free_contiguous_aligned(void* p);
 #define ext_debug(...)
 #endif
 
-// Mark an inode as deleted with a non-zero deletion time before it is freed, so
-// Linux e2fsck does not flag "deleted inode has zero dtime".  lwext4's own
-// delete path uses ext4_inode_set_del_time(inode, -1L), but that symbol is not
-// exported from liblwext4.so, so set the field directly.  0xffffffff is
-// byte-order invariant, so no to_le32() is needed.
+// Mark an inode as deleted before it is freed: a non-zero deletion time, so
+// Linux e2fsck does not flag "deleted inode has zero dtime", and no links, so
+// it does not take a freed directory, whose link count never drops below 2,
+// for one still in use. lwext4's own ext4_dir_rm() does the same, with
+// ext4_inode_set_del_time(inode, -1L), but that symbol is not exported from
+// liblwext4.so, so set the field directly. 0xffffffff is byte-order invariant,
+// so no to_le32() is needed.
 static inline void ext_mark_inode_deleted(struct ext4_inode *inode)
 {
     inode->deletion_time = 0xffffffff;
+    ext4_inode_set_links_cnt(inode, 0);
 }
 
 //Simple RAII struct to automate release of i-node reference
