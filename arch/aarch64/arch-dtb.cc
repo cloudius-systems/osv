@@ -154,20 +154,94 @@ static bool dtb_get_int_spec(int node, struct dtb_int_spec *s, int n)
     return true;
 }
 
+// Calls f(base, size) for each non-empty range in the reg property of every
+// node whose device_type is "memory".  The nodes are found by device_type,
+// not by path: their names carry the unit address (memory@40000000), so a
+// lookup of "/memory" finds only whichever of them comes first.
+template <typename F>
+static void dtb_for_each_memory_range(F f)
+{
+    static const char type[] = "memory";
+    for (int node = fdt_node_offset_by_prop_value(dtb, -1, "device_type", type, sizeof(type));
+         node >= 0;
+         node = fdt_node_offset_by_prop_value(dtb, node, "device_type", type, sizeof(type))) {
+        u32 addr_cells, size_cells;
+        if (!dtb_getprop_u32_cascade(node, "#address-cells", &addr_cells) ||
+            !dtb_getprop_u32_cascade(node, "#size-cells", &size_cells)) {
+            continue;
+        }
+
+        int size;
+        auto reg = (const u32 *)fdt_getprop(dtb, node, "reg", &size);
+        int entry = (addr_cells + size_cells) * sizeof(u32);
+        if (!reg || !entry) {
+            continue;
+        }
+
+        for (int n = size / entry; n > 0; n--) {
+            u64 base = 0, len = 0;
+            for (u32 i = 0; i < addr_cells; i++, reg++) {
+                base = base << 32 | fdt32_to_cpu(*reg);
+            }
+            for (u32 i = 0; i < size_cells; i++, reg++) {
+                len = len << 32 | fdt32_to_cpu(*reg);
+            }
+            if (len) {
+                f(base, len);
+            }
+        }
+    }
+}
+
 size_t dtb_get_phys_memory(u64 *addr)
 {
-    size_t retval;
-    int node;
-
     if (!dtb)
         return 0;
 
-    node = fdt_path_offset(dtb, "/memory");
-    if (node < 0)
+    // Find the memory bank the kernel was loaded into.  The devicetree
+    // specification does not order the memory nodes, and QEMU's virt machine
+    // with -numa lists them highest address first, so the first node is not
+    // necessarily the right one.  It has to be this bank because
+    // arch_setup_free_memory() maps the kernel relative to mmu::mem_addr.
+    // If no bank holds the kernel, use the lowest one.
+    extern elf::Elf64_Ehdr *elf_header;
+    u64 kernel = reinterpret_cast<u64>(elf_header);
+    bool found = false, any = false;
+    u64 start = 0, end = 0, lowest = 0, lowest_end = 0;
+    dtb_for_each_memory_range([&](u64 base, u64 len) {
+        if (base <= kernel && kernel - base < len) {
+            found = true;
+            start = base;
+            end = base + len;
+        }
+        if (!any || base < lowest) {
+            any = true;
+            lowest = base;
+            lowest_end = base + len;
+        }
+    });
+    if (!any)
         return 0;
+    if (!found) {
+        start = lowest;
+        end = lowest_end;
+    }
 
-    retval = dtb_get_reg(node, addr);
-    return retval;
+    // OSv uses one contiguous range of memory, so take in the banks that
+    // follow this one without a gap, such as the next NUMA node's.  Banks
+    // below it stay out, since mmu::mem_addr must remain the kernel's bank.
+    for (bool grew = true; grew; ) {
+        grew = false;
+        dtb_for_each_memory_range([&](u64 base, u64 len) {
+            if (base == end) {
+                end += len;
+                grew = true;
+            }
+        });
+    }
+
+    *addr = start;
+    return end - start;
 }
 
 u64 dtb_get_uart(int *irqid)
