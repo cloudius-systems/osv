@@ -1,5 +1,10 @@
-src = $(shell readlink -f ../..)
+include ../common.gmk
+
 module-dir = $(src)/modules/lwext4
+# lwext4 is built in the build directory, with the compiler of the
+# architecture being built, so that builds for different architectures
+# (or modes) don't share one library.
+module_out := $(out)/modules/lwext4
 
 VERSION_MAJOR = 1
 VERSION_MINOR = 0
@@ -19,7 +24,7 @@ COMMON_DEFINITIONS =                                      \
 all: module
 module: lwext4
 
-lwext4: upstream/lwext4/build_lib_only/src/liblwext4.so
+lwext4: $(module_out)/src/liblwext4.so
 
 .PHONY: lwext4
 
@@ -36,10 +41,22 @@ upstream/lwext4/.git:
 	git clone https://github.com/osvunikernel/lwext4.git && \
 	cd lwext4 && git checkout --detach $(lwext4_commit)
 
-upstream/lwext4/build_lib_only/src/liblwext4.so: upstream/lwext4/.git
-	cd $(module-dir)/upstream/lwext4 && \
-	rm -R -f build_lib_only && mkdir build_lib_only && \
-	cd build_lib_only && cmake $(COMMON_DEFINITIONS) -DLIB_ONLY=TRUE -DLWEXT4_BUILD_SHARED_LIB=ON .. && make
+# When cross-compiling, tell CMake so, and don't let it try to link a test
+# executable: liblwext4.so is linked without the standard libraries, but a
+# test program would need them for the target. $(gcc-sysroot) points the
+# cross-compiler at the target's C library headers and startup files.
+ifneq ($(CROSS_PREFIX),)
+CROSS_DEFINITIONS =                                       \
+	-DCMAKE_SYSTEM_NAME=Linux                         \
+	-DCMAKE_SYSTEM_PROCESSOR=$(ARCH_STR)              \
+	-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+endif
+
+$(module_out)/src/liblwext4.so: upstream/lwext4/.git
+	mkdir -p $(module_out) && cd $(module_out) && rm -f CMakeCache.txt && \
+	cmake $(COMMON_DEFINITIONS) $(CROSS_DEFINITIONS) -DCMAKE_C_COMPILER=$(CC) \
+		"-DCMAKE_C_FLAGS=$(gcc-sysroot)" "-DCMAKE_SHARED_LINKER_FLAGS=$(gcc-sysroot)" \
+		-DLIB_ONLY=TRUE -DLWEXT4_BUILD_SHARED_LIB=ON $(module-dir)/upstream/lwext4 && make
 
 clean:
 	cd $(module-dir) && rm -rf upstream
