@@ -36,7 +36,8 @@ extern char *cmdline;
 
 /* size_t dtb_get_phys_memory(void **addr)
  *
- * puts the physical memory address in *addr, and
+ * puts the physical address of the memory bank holding the kernel
+ * (extended over the banks contiguous with it) in *addr, and
  * returns the size in bytes, or 0 to signal an error.
  */
 size_t dtb_get_phys_memory(u64 *addr);
