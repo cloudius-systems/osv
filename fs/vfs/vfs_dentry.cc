@@ -38,6 +38,7 @@
 #include <stdlib.h>
 #include <sys/param.h>
 #include <string>
+#include <vector>
 #include <memory>
 
 #include <osv/dentry.h>
@@ -78,18 +79,20 @@ static LIST_HEAD(dentry_hash_head, dentry) dentry_hash_table[DENTRY_CHAINS];
  *
  * A chain lock does not call into the vnode layer.  Keep it that way, and do
  * not allocate while holding one.  dentry_move() does nest dentry->d_lock
- * under the chain locks (via dentry_children_remove()); that direction is
+ * under the chain locks (via dentry_pin_descendants()); that direction is
  * consistent at every site, and d_lock is never held while taking a chain
- * lock.
+ * lock.  dentry_move_lock (see its definition) comes between the vnode
+ * locks and the chain locks.
  *
  * MULTI-CHAIN OPERATIONS.  Most sites touch exactly one chain, which is the
  * point of the split.  Two do not, and both are handled explicitly rather
  * than assumed independent:
  *
  *   - dentry_move() unlinks dp from the chain for its old path, re-inserts it
- *     on the chain for the new path, and unlinks every child of dp from
- *     whatever chains they happen to be on.  It therefore takes ALL chain
- *     locks (dentry_lock_all), in ascending index order.
+ *     on the chain for the new path, and moves every live descendant of dp
+ *     from whatever chain it is on to the one for its new path.  It
+ *     therefore takes ALL chain locks (dentry_lock_all), in ascending index
+ *     order.
  *   - dentry_remove() moves a dentry from its hash chain to the fake chain,
  *     i.e. two chains, so it locks both, again in ascending index order.
  *
@@ -139,10 +142,10 @@ static void dentry_unlock(unsigned index)
 
 /*
  * Lock every chain, ascending.  Used only by dentry_move(), which can touch an
- * unbounded set of chains (dp's old chain, its new chain, and one per child).
- * Lock-all is the coarse option for a rare operation (rename of a
- * directory with cached children).  If rename ever shows up hot, narrow it to
- * the union of chains actually touched, collected under d_lock first.
+ * unbounded set of chains (dp's old chain, its new chain, and one per live
+ * descendant), and which every successful rename() calls.  Lock-all is the
+ * coarse option.  If rename ever shows up hot, narrow it to the union of
+ * chains actually touched, collected under d_lock first.
  */
 static void dentry_lock_all(void)
 {
@@ -215,6 +218,17 @@ dentry_alloc(struct dentry *parent_dp, struct vnode *vp, const char *path)
     dp->d_path = strdup(path);
     LIST_INIT(&dp->d_children);
 
+    vn_add_name(vp, dp);
+
+    // Hash dp before putting it on its parent's children list, where the
+    // rename of a directory above it can find it and move it to the chain of
+    // its new path: such a rename takes it off its current chain.
+    unsigned index = dentry_hash(mp, path);
+    dentry_lock(index);
+    dp->d_hash_index = index;
+    LIST_INSERT_HEAD(&dentry_hash_table[index], dp, d_link);
+    dentry_unlock(index);
+
     if (parent_dp) {
         dref(parent_dp);
         WITH_LOCK(parent_dp->d_lock) {
@@ -223,14 +237,6 @@ dentry_alloc(struct dentry *parent_dp, struct vnode *vp, const char *path)
         }
     }
     dp->d_parent = parent_dp;
-
-    vn_add_name(vp, dp);
-
-    unsigned index = dentry_hash(mp, path);
-    dentry_lock(index);
-    dp->d_hash_index = index;
-    LIST_INSERT_HEAD(&dentry_hash_table[index], dp, d_link);
-    dentry_unlock(index);
     return dp;
 };
 
@@ -252,43 +258,75 @@ dentry_lookup(struct mount *mp, char *path)
     return nullptr;                /* not found */
 }
 
-static void dentry_children_remove(struct dentry *dp)
-{
-    struct dentry *entry = nullptr;
+/*
+ * Serializes dentry_move(), and with it every change of a d_path after
+ * dentry_alloc(). A rename of a directory changes its descendants' paths
+ * too, holding none of their vnode locks, so without it the renames of a
+ * directory and of one of its descendants could change the same path at
+ * once. With it held, d_path can be read without a chain lock; readers that
+ * hold neither copy it with dentry_path(). Lock order: the vnode locks that
+ * sys_rename() holds, then dentry_move_lock, then the chain locks.
+ * Nothing that takes a vnode lock, such as the last drele() of a dentry, may
+ * run with it held.
+ */
+static mutex dentry_move_lock;
 
-    WITH_LOCK(dp->d_lock) {
-        LIST_FOREACH(entry, &dp->d_children, d_children_link) {
-            ASSERT(entry);
-            ASSERT(entry->d_refcnt > 0);
-            LIST_REMOVE(entry, d_link);
-            // The child is still referenced, and its last drele() will
-            // LIST_REMOVE it from d_link again.  Park it on the fake list,
-            // as dentry_remove() does, so that unlink goes through valid
-            // links instead of the stale ones LIST_REMOVE leaves behind.
-            // The caller (dentry_move) holds every chain lock, including
-            // the fake chain's.
-            LIST_INSERT_HEAD(&dentry_hash_table[DENTRY_FAKE_INDEX], entry,
-                d_link);
-            entry->d_hash_index = DENTRY_FAKE_INDEX;
+/*
+ * Pin dp's live descendants, in breadth-first order, as many as fit in the
+ * capacity of descendants (it never reallocates, so this doesn't allocate),
+ * and return how many there are. Children of a descendant that didn't fit
+ * aren't counted. Called with every chain lock held: d_refcnt needs the lock
+ * of its dentry's chain.
+ */
+static size_t dentry_pin_descendants(struct dentry *dp,
+    std::vector<struct dentry*>& descendants)
+{
+    size_t found = 0;
+    for (size_t i = 0; ; i++) {
+        struct dentry *d = i == 0 ? dp : descendants[i - 1];
+        WITH_LOCK(d->d_lock) {
+            struct dentry *c;
+            LIST_FOREACH(c, &d->d_children, d_children_link) {
+                // A count of 0 means that drele() is freeing c, and has
+                // already taken it off the hash table.
+                if (c->d_refcnt == 0) {
+                    continue;
+                }
+                found++;
+                if (descendants.size() < descendants.capacity()) {
+                    c->d_refcnt++;
+                    descendants.push_back(c);
+                }
+            }
+        }
+        if (i == descendants.size()) {
+            return found;
         }
     }
 }
 
-void
-dentry_move(struct dentry *dp, struct dentry *parent_dp, const char *name)
+/*
+ * Whether dp, which is pinned, is on a hash chain (and not on the fake
+ * chain). Called with dp's chain lock held.
+ */
+static bool dentry_hashed(struct dentry *dp)
+{
+    return dp->d_hash_index != DENTRY_FAKE_INDEX;
+}
+
+/*
+ * The part of dentry_move() that runs with dentry_move_lock held, once dp's
+ * live descendants are pinned. Adds the paths it replaces to old_paths, for
+ * the caller to free, and returns dp's old parent, whose reference the
+ * caller drops.
+ */
+static struct dentry *dentry_move_locked(struct dentry *dp,
+    struct dentry *parent_dp, const char *name,
+    const std::vector<struct dentry*>& descendants,
+    std::vector<char*>& old_paths)
 {
     struct dentry *old_pdp = dp->d_parent;
     char *old_path = dp->d_path;
-    // d_path is the full path from the root of the mount, so the new one is
-    // the new parent's path followed by the new name. The root of the mount
-    // has the path "/". Duplicate it BEFORE taking the chain locks: strdup()
-    // can block in the page allocator, and dentry_move() takes every chain
-    // lock, which serialises every name lookup in the system; sleeping under
-    // them stalls all VFS name resolution for the duration. Nothing here needs
-    // the locks.
-    std::string path = (parent_dp && strcmp(parent_dp->d_path, "/")) ?
-        std::string(parent_dp->d_path) + "/" + name : std::string("/") + name;
-    char *new_path = strdup(path.c_str());
 
     if (old_pdp) {
         WITH_LOCK(old_pdp->d_lock) {
@@ -305,11 +343,35 @@ dentry_move(struct dentry *dp, struct dentry *parent_dp, const char *name)
         }
     }
 
-    // dentry_move touches dp's old chain, dp's new chain, and the chain of
-    // every cached child, so it takes them all (ascending; see the note above).
+    // d_path is the full path from the root of the mount, so the new one is
+    // the new parent's path followed by the new name. The root of the mount
+    // has the path "/". A descendant's new path is dp's new path followed by
+    // the rest of its old one. Allocate them all before taking the chain
+    // locks: strdup() can block in the page allocator, and dentry_move()
+    // takes every chain lock, which serialises every name lookup in the
+    // system; sleeping under them stalls all VFS name resolution for the
+    // duration.
+    std::string path = (parent_dp && strcmp(parent_dp->d_path, "/")) ?
+        std::string(parent_dp->d_path) + "/" + name : std::string("/") + name;
+    char *new_path = strdup(path.c_str());
+    size_t old_len = strlen(old_path);
+    std::vector<char*> new_paths;
+    new_paths.reserve(descendants.size());
+    for (auto d : descendants) {
+        // A namei() that raced an earlier rename of a directory above d can
+        // have created d with a path under that directory's old name. It
+        // doesn't start with dp's path, so leave it alone.
+        bool under_dp = !strncmp(d->d_path, old_path, old_len) &&
+            d->d_path[old_len] == '/';
+        new_paths.push_back(under_dp ?
+            strdup((path + (d->d_path + old_len)).c_str()) : nullptr);
+    }
+    old_paths.reserve(old_paths.size() + descendants.size() + 1);
+    old_paths.push_back(old_path);
+
+    // dentry_move() touches dp's old and new chains and those of its
+    // descendants, so it takes them all (ascending; see the note above).
     dentry_lock_all();
-    // Remove all dp's child dentries from the hashtable.
-    dentry_children_remove(dp);
     // Remove dp with outdated hash info from the hashtable.
     LIST_REMOVE(dp, d_link);
     // Update dp with the path duplicated above, outside the lock.  The
@@ -321,14 +383,78 @@ dentry_move(struct dentry *dp, struct dentry *parent_dp, const char *name)
     unsigned index = dentry_hash(dp->d_mount, dp->d_path);
     dp->d_hash_index = index;
     LIST_INSERT_HEAD(&dentry_hash_table[index], dp, d_link);
+    // Likewise each descendant, if it is on a hash chain: a removed one (on
+    // the fake chain) only gets its new path.
+    for (size_t i = 0; i < descendants.size(); i++) {
+        struct dentry *d = descendants[i];
+        if (!new_paths[i]) {
+            continue;
+        }
+        bool hashed = dentry_hashed(d);
+        if (hashed) {
+            LIST_REMOVE(d, d_link);
+        }
+        old_paths.push_back(d->d_path);
+        __atomic_store_n(&d->d_path, new_paths[i], __ATOMIC_RELEASE);
+        if (hashed) {
+            index = dentry_hash(d->d_mount, d->d_path);
+            d->d_hash_index = index;
+            LIST_INSERT_HEAD(&dentry_hash_table[index], d, d_link);
+        }
+    }
     dentry_unlock_all();
+    return old_pdp;
+}
 
+void
+dentry_move(struct dentry *dp, struct dentry *parent_dp, const char *name)
+{
+    // Every dentry under dp has a full path that starts with dp's, so the
+    // live ones need new paths too. Otherwise a descriptor open on one of
+    // them resolves against its old path, and a lookup of the old path can
+    // find it. Pin them, so that they stay alive, and do it with
+    // dentry_move_lock held, so that no other rename changes their paths or
+    // moves a dentry into or out of dp before they get their new paths.
+    // Pinning needs the chain locks and so can't allocate: when it finds
+    // more descendants than fit, unpin them (outside dentry_move_lock, as a
+    // last drele() takes a vnode lock), make room and start over.
+    std::vector<struct dentry*> descendants;
+    std::vector<char*> old_paths;
+    struct dentry *old_pdp = nullptr;
+    for (size_t want = 16; ; ) {
+        descendants.reserve(want);
+        bool moved = false;
+        size_t found;
+        WITH_LOCK(dentry_move_lock) {
+            dentry_lock_all();
+            found = dentry_pin_descendants(dp, descendants);
+            dentry_unlock_all();
+            if (found == descendants.size()) {
+                old_pdp = dentry_move_locked(dp, parent_dp, name, descendants,
+                    old_paths);
+                moved = true;
+            }
+        }
+        if (moved) {
+            break;
+        }
+        for (auto d : descendants) {
+            drele(d);
+        }
+        descendants.clear();
+        want = found * 2;
+    }
+
+    for (auto d : descendants) {
+        drele(d);
+    }
     if (old_pdp) {
         drele(old_pdp);
     }
-
-    // dentry_path() may still be copying the old path.
-    osv::rcu_dispose(static_cast<void*>(old_path));
+    // dentry_path() may still be copying the old paths.
+    for (auto p : old_paths) {
+        osv::rcu_dispose(static_cast<void*>(p));
+    }
 }
 
 std::string dentry_path(struct dentry *dp)
