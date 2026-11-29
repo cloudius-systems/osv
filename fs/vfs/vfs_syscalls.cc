@@ -127,12 +127,19 @@ create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
 	file *fp;
 	int error;
 
-	/* Name it as namei() would: the parent's path in its mount. */
+	/*
+	 * Name it as namei() would: the parent's path in its mount. Copy that
+	 * path with dentry_path(): the vnode lock held here doesn't keep a
+	 * rename of a directory above ddp from replacing it.
+	 */
 	error = ENAMETOOLONG;
-	if (snprintf(node, sizeof(node), "%s/%s",
-		     strcmp(ddp->d_path, "/") ? ddp->d_path : "",
-		     filename) >= (int)sizeof(node))
-		goto out;
+	{
+		std::string dir = dentry_path(ddp);
+		if (snprintf(node, sizeof(node), "%s/%s",
+			     dir != "/" ? dir.c_str() : "",
+			     filename) >= (int)sizeof(node))
+			goto out;
+	}
 
 	try {
 		fileref f = make_file<vfs_file>(flags & ~(O_CREAT | O_TRUNC));

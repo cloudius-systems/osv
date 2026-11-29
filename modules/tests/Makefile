@@ -262,6 +262,7 @@ tests += tst-rlimit.so
 tests += misc-nvme-sq-full.so
 tests += tst-rename-deadlock.so
 tests += tst-at-deadlock.so
+tests += tst-rename-concurrent.so
 tests += tst-unlink-race.so
 tests += tst-close-range.so
 tests += tst-blk-all-devices.so

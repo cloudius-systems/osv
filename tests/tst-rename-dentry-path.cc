@@ -9,7 +9,8 @@
 // must keep working with the new name: fchdir() to it must make getcwd()
 // return the new path, and openat() relative to it must find the directory's
 // files. Both use the path stored in the file's dentry, so this checks that
-// rename() stores the full new path there, and not just the new name.
+// rename() stores the full new path there, and not just the new name, both
+// in the renamed directory's dentry and in those of its open descendants.
 
 #include <errno.h>
 #include <fcntl.h>
@@ -93,11 +94,54 @@ static void test_rename_dir(const std::string& base, bool check_cwd)
     rmdir(d2.c_str());
 }
 
+// Rename a directory that has open descriptors on things below it: on its
+// subdirectory "sub", and on the file "sub/d/f". The renamed directory's own
+// dentry is not the only one with a stale path then: so are those of its
+// open descendants. (The file is not in "sub" itself, so that openat()
+// through the descriptor on "sub" doesn't find it by its old path.)
+static void test_rename_ancestor(const std::string& base, bool check_cwd)
+{
+    const std::string p = base + "/p", q = base + "/q";
+    make_dir_with_file(p);
+    make_dir_with_file(p + "/sub");
+    make_dir_with_file(p + "/sub/d");
+    int sub_fd = open((p + "/sub").c_str(), O_RDONLY | O_DIRECTORY);
+    int f_fd = open((p + "/sub/d/f").c_str(), O_RDONLY);
+    report(sub_fd >= 0 && f_fd >= 0 && rename(p.c_str(), q.c_str()) == 0,
+        "rename " + p + " to " + q + " with " + p + "/sub and " + p + "/sub/d/f open");
+    // Check that a descriptor on a subdirectory of the renamed directory
+    // follows the rename too.
+    check_dir_fd(sub_fd, q + "/sub", check_cwd);
+    // Check that the old path of a file below the renamed directory no
+    // longer finds the file, and that its new path does.
+    struct stat st_old, st_new, st_fd;
+    report(stat((p + "/sub/d/f").c_str(), &st_old) == -1 && errno == ENOENT,
+        p + "/sub/d/f no longer exists");
+    report(fstat(f_fd, &st_fd) == 0 && stat((q + "/sub/d/f").c_str(), &st_new) == 0 &&
+        st_fd.st_ino == st_new.st_ino, q + "/sub/d/f is the open file");
+    // Check that a file created again at the old path is a new file.
+    mkdir(p.c_str(), 0755);
+    mkdir((p + "/sub").c_str(), 0755);
+    mkdir((p + "/sub/d").c_str(), 0755);
+    int n_fd = open((p + "/sub/d/f").c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644);
+    report(n_fd >= 0 && fstat(n_fd, &st_new) == 0 && st_new.st_ino != st_fd.st_ino,
+        "a file created again at " + p + "/sub/d/f is a new file");
+    close(n_fd);
+    close(f_fd);
+    close(sub_fd);
+    for (const std::string& t : {p, q}) {
+        remove_dir_with_file(t + "/sub/d");
+        remove_dir_with_file(t + "/sub");
+        remove_dir_with_file(t);
+    }
+}
+
 int main()
 {
     // On the root filesystem.
     mkdir("/tmp", 0755);
     test_rename_dir("/tmp", true);
+    test_rename_ancestor("/tmp", true);
 
     // Renaming a directory in the root of a mount: the parent's own path is
     // "/" there.
@@ -105,6 +149,7 @@ int main()
     mkdir(mnt, 0755);
     if (mount("", mnt, "ramfs", 0, nullptr) == 0) {
         test_rename_dir(mnt, true);
+        test_rename_ancestor(mnt, true);
         umount(mnt);
     } else {
         report(false, std::string("mount ramfs on ") + mnt + ": " + strerror(errno));
