@@ -30,33 +30,46 @@ void halt(void)
     }
 }
 
+#if CONF_drivers_acpi
+// Power off by entering ACPI sleep state S5.  This returns only if ACPICA
+// reports an error, so that the caller can try another method.  That happens
+// on hypervisors whose ACPI tables define no S5 state, like Firecracker 1.x,
+// where AcpiEnterSleepStatePrep() fails with AE_NOT_FOUND.
+static void acpi_enter_s5(void)
+{
+    ACPI_STATUS status = AcpiEnterSleepStatePrep(ACPI_STATE_S5);
+    if (ACPI_FAILURE(status)) {
+        debugf("AcpiEnterSleepStatePrep failed: %s\n", AcpiFormatException(status));
+        return;
+    }
+    status = AcpiEnterSleepState(ACPI_STATE_S5);
+    if (ACPI_FAILURE(status)) {
+        debugf("AcpiEnterSleepState failed: %s\n", AcpiFormatException(status));
+        return;
+    }
+    // AcpiEnterSleepState() returns AE_OK only after the system wakes from the
+    // sleep state, which S5 never does, so halt as if it had powered off.
+    halt();
+}
+#endif
+
 void poweroff(void)
 {
 #if CONF_drivers_acpi
+    // Method 1: ACPI sleep state S5.
     if (acpi::is_enabled()) {
-        ACPI_STATUS status = AcpiEnterSleepStatePrep(ACPI_STATE_S5);
-        if (ACPI_FAILURE(status)) {
-            debugf("AcpiEnterSleepStatePrep failed: %s\n", AcpiFormatException(status));
-            halt();
-        }
-        status = AcpiEnterSleepState(ACPI_STATE_S5);
-        if (ACPI_FAILURE(status)) {
-            debugf("AcpiEnterSleepState failed: %s\n", AcpiFormatException(status));
-            halt();
-        }
-    } else {
-#endif
-        // On hypervisors that do not support ACPI like firecracker we
-        // resort to a reset using the 8042 PS/2 Controller ("keyboard controller")
-        // as a way to shutdown the VM
-        processor::outb(0xfe, 0x64);
-        // If the above did not work which would be the case on qemu microvm,
-        // then cause triple fault by loading a broken IDT and triggering an interrupt.
-        processor::lidt(processor::desc_ptr(0, 0));
-        __asm__ __volatile__("int3");
-#if CONF_drivers_acpi
+        acpi_enter_s5();
     }
 #endif
+    // Method 2: on hypervisors that do not support ACPI or its S5 state, like
+    // firecracker, resort to a reset using the 8042 PS/2 Controller ("keyboard
+    // controller") as a way to shutdown the VM.
+    processor::outb(0xfe, 0x64);
+    // Method 3: if the above did not work which would be the case on qemu
+    // microvm, then cause triple fault by loading a broken IDT and triggering
+    // an interrupt.
+    processor::lidt(processor::desc_ptr(0, 0));
+    __asm__ __volatile__("int3");
 
     // We shouldn't get here on x86.
     halt();
