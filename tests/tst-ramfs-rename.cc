@@ -155,6 +155,26 @@ static void test_replace_target()
     unlink((b + "/g").c_str());
 }
 
+static void test_rename_onto_self()
+{
+    const std::string a = top + "/a", alink = top + "/alink";
+    report(symlink(a.c_str(), alink.c_str()) == 0, "symlink alink to a");
+    report(write_file(a + "/s", "same"), "create a/s");
+    report(mkdir((a + "/e").c_str(), 0755) == 0, "mkdir a/e");
+
+    // Both names are the same entry, so POSIX wants rename() to do nothing
+    report(rename((a + "/s").c_str(), (alink + "/s").c_str()) == 0, "rename a/s to alink/s");
+    report(listed(a, "s") && read_file(a + "/s") == "same", "a/s keeps its name and contents");
+    report(rename((a + "/e").c_str(), (alink + "/e").c_str()) == 0, "rename a/e to alink/e");
+    struct stat st;
+    report(listed(a, "e") && stat((a + "/e").c_str(), &st) == 0 && S_ISDIR(st.st_mode),
+           "a/e is still a directory");
+
+    unlink((a + "/s").c_str());
+    rmdir((a + "/e").c_str());
+    unlink(alink.c_str());
+}
+
 int main()
 {
     if (mkdir(top.c_str(), 0755) != 0 && errno != EEXIST) {
@@ -171,6 +191,7 @@ int main()
     test_move_file();
     test_move_directory();
     test_replace_target();
+    test_rename_onto_self();
 
     rmdir((top + "/a").c_str());
     rmdir((top + "/b").c_str());

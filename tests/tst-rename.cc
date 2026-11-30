@@ -471,6 +471,58 @@ BOOST_AUTO_TEST_CASE(test_renaming_dir_to_self_succeeds)
     BOOST_REQUIRE(fs::exists(dir));
 }
 
+BOOST_AUTO_TEST_CASE(test_renaming_to_hard_link_of_self_does_nothing)
+{
+    TempDir dir;
+    fs::path file(dir / "file");
+    fs::path hard_link(dir / "hard_link");
+
+    prepare_file(file);
+    BOOST_REQUIRE(link(file.c_str(), hard_link.c_str()) == 0);
+    assert_renames(file, hard_link);
+    check_file(file);
+    check_file(hard_link);
+    BOOST_CHECK_EQUAL(fs::hard_link_count(file), 2);
+
+    // A rename over the hard link from a different file still replaces it
+    fs::path other(dir / "other");
+    prepare_file(other, "other");
+    assert_renames(other, hard_link);
+    BOOST_CHECK(!fs::exists(other));
+    BOOST_CHECK_EQUAL("other", read_line(hard_link));
+    check_file(file);
+}
+
+BOOST_AUTO_TEST_CASE(test_renaming_to_self_through_symlinked_parent_does_nothing)
+{
+    TempDir tmp;
+    fs::path dir = make_dir(tmp / "dir");
+    fs::path dir_link(tmp / "dir_link");
+    fs::create_directory_symlink(dir, dir_link);
+
+    prepare_file(dir / "file");
+    assert_renames(dir / "file", dir_link / "file");
+    check_file(dir / "file");
+
+    make_dir(dir / "sub");
+    assert_renames(dir / "sub", dir_link / "sub");
+    BOOST_CHECK(fs::is_directory(dir / "sub"));
+}
+
+BOOST_AUTO_TEST_CASE(test_renaming_non_empty_dir_to_self_through_symlinked_parent_does_nothing)
+{
+    TempDir tmp;
+    fs::path dir = make_dir(tmp / "dir");
+    fs::path dir_link(tmp / "dir_link");
+    fs::create_directory_symlink(dir, dir_link);
+
+    make_dir(dir / "sub");
+    prepare_file(dir / "sub" / "file");
+    assert_renames(dir / "sub", dir / "sub");
+    assert_renames(dir / "sub", dir_link / "sub");
+    check_file(dir / "sub" / "file");
+}
+
 BOOST_AUTO_TEST_CASE(test_renaming_file_to_self_fails_if_path_ends_with_slash)
 {
     TempDir dir;

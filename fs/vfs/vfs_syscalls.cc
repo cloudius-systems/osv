@@ -842,6 +842,9 @@ sys_rename(char *src, char *dest)
 			error = EISDIR;
 			goto err2;
 		}
+		/* POSIX: if both names refer to the same file, do nothing. */
+		if (vp2 == vp1)
+			goto err2;
 		/* This opens and reads the target, so it must run before any
 		 * vnode below is locked. */
 		if (vp2->v_type == VDIR && check_dir_empty(dest)) {
