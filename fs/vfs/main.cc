@@ -186,9 +186,16 @@ static int vfs_fun_at(int dirfd, const char *pathname, std::function<int(const c
         strlcat(p, pathname, PATH_MAX);
     }
 
+    // The lock keeps d_path stable while it is copied: a rename of this
+    // directory replaces d_path under it.  Release it before the operation,
+    // whose namei() locks each directory from the root down.  Holding it
+    // across that deadlocks with an *at() call through a descriptor on a
+    // descendant, which holds the descendant while it walks down through
+    // this directory.
+    vn_unlock(vp);
+
     error = fun(p);
 
-    vn_unlock(vp);
     fdrop(fp);
 
     return error;
