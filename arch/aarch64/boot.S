@@ -14,6 +14,7 @@
 start_elf:
         /* elf program start address */
         /* input: x3=elf header x4=cmdline x5=dtb */
+        bl      drop_to_el1   // leave EL2 if a loader entered us there
         bl      calculate_virt_offset
         /* x6 contains virt-phys offset */
         adrp    x0, exception_vectors
@@ -71,6 +72,75 @@ init_stack:
         add     x0, x0, x6 // make it virtual address
         mov     sp, x0
         ret
+
+/* Firmware on hardware (and QEMU with virtualization=on) enters the kernel
+ * at EL2, and PSCI CPU_ON starts secondary CPUs at the same EL.  OSv runs at
+ * EL1, so configure EL2 to let EL1 run untrapped and return to EL1h at the
+ * caller.  At EL1 this does nothing.  Clobbers x0 and x1 only; runs with the
+ * MMU off and no stack.
+ */
+drop_to_el1:
+        mrs     x0, currentel
+        ubfm    x0, x0, #2, #3
+        cmp     x0, #2
+        b.eq    1f
+        ret
+1:      mov     x0, #(1 << 31)      // HCR_EL2.RW: EL1 is AArch64
+        orr     x0, x0, #(3 << 40)  // API | APK: pointer auth untrapped, as Linux
+        msr     hcr_el2, x0         // E2H = 0, so the EL1 names below reach EL1
+        isb
+        mrs     x0, hcr_el2         // E2H fixed at 1 (no FEAT_E2H0) is not handled
+        tbnz    x0, #34, halt
+        mov     x0, #3              // CNTHCTL_EL2: EL1PCTEN | EL1PCEN, no other traps
+        msr     cnthctl_el2, x0
+        msr     cntvoff_el2, xzr    // virtual counter == physical counter
+        mov     x0, #0x33ff         // CPTR_EL2: RES1 bits, no FP, SIMD, SVE traps
+        msr     cptr_el2, x0
+        msr     hstr_el2, xzr
+        mov     x0, xzr
+        mrs     x1, id_aa64dfr0_el1 // with a PMU, MDCR_EL2.HPMN = all counters
+        ubfx    x1, x1, #8, #4
+        cbz     x1, 3f
+        cmp     x1, #0xf            // IMPLEMENTATION DEFINED PMU: leave it
+        b.eq    3f
+        mrs     x0, pmcr_el0
+        ubfx    x0, x0, #11, #5
+3:      msr     mdcr_el2, x0
+        mrs     x0, midr_el1        // EL1 reads of MIDR/MPIDR see the real ones
+        msr     vpidr_el2, x0
+        mrs     x0, mpidr_el1
+        msr     vmpidr_el2, x0
+        msr     vttbr_el2, xzr
+        mrs     x0, id_aa64mmfr0_el1 // FEAT_FGT: no fine-grained traps
+        ubfx    x0, x0, #56, #4
+        cbz     x0, 4f
+        msr     S3_4_C1_C1_4, xzr   // HFGRTR_EL2
+        msr     S3_4_C1_C1_5, xzr   // HFGWTR_EL2
+        msr     S3_4_C1_C1_6, xzr   // HFGITR_EL2
+        msr     S3_4_C3_C1_4, xzr   // HDFGRTR_EL2
+        msr     S3_4_C3_C1_5, xzr   // HDFGWTR_EL2
+4:      mrs     x0, id_aa64mmfr1_el1 // FEAT_HCX: HCRX_EL2 at its reset value
+        ubfx    x0, x0, #40, #4
+        cbz     x0, 5f
+        msr     S3_4_C1_C2_2, xzr   // HCRX_EL2
+5:      mrs     x0, id_aa64pfr0_el1 // GICv3 system registers: let EL1 use them
+        ubfx    x0, x0, #24, #4
+        cbz     x0, 2f
+        mrs     x0, S3_4_C12_C9_5   // ICC_SRE_EL2
+        mov     x1, #0x9            // SRE | Enable
+        orr     x0, x0, x1
+        msr     S3_4_C12_C9_5, x0
+        isb
+        mrs     x0, S3_4_C12_C9_5   // SRE may be fixed at 0: then no GICv3 sysregs
+        tbz     x0, #0, 2f
+        msr     S3_4_C12_C11_0, xzr // ICH_HCR_EL2: no virtual interrupts
+2:      ldr     x0, =0x30d00800     // SCTLR_EL1: RES1 bits, MMU and caches off
+        msr     sctlr_el1, x0
+        mov     x0, #0x3c5          // SPSR: DAIF masked, EL1h
+        msr     spsr_el2, x0
+        msr     elr_el2, x30
+        isb
+        eret
 
 validate_el:
         mrs     x0, currentel
@@ -255,6 +325,7 @@ switch_to_runtime_pt:
 .hidden start_secondary_cpu
 .type  start_secondary_cpu , "function"
 start_secondary_cpu:
+        bl      drop_to_el1
         bl      calculate_virt_offset
         /* x6 contains virt-phys offset */
         adrp    x0, exception_vectors
