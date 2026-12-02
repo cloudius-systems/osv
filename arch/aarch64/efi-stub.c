@@ -155,6 +155,21 @@ struct efi_loaded_image {
 _Static_assert(__builtin_offsetof(struct efi_loaded_image, load_options) == 56,
                "LoadOptions must be at offset 56");
 
+/* EFI_TIME and the start of EFI_RUNTIME_SERVICES, UEFI 2.10 sections 8.3 and
+ * 4.5: GetTime is the first service after the table header. */
+struct efi_time {
+    u16 year;
+    u8 month, day, hour, minute, second, pad1;
+    u32 nanosecond;
+    u16 time_zone;        /* INT16 in the specification; unused */
+    u8 daylight, pad2;
+};
+
+struct efi_runtime_services {
+    struct efi_table_header hdr;
+    efi_status (*get_time)(struct efi_time *, void *);
+};
+
 struct efi_config_table_entry {
     struct efi_guid vendor_guid;
     void *vendor_table;
@@ -170,7 +185,7 @@ struct efi_system_table {
     struct efi_simple_text_output *con_out;
     efi_handle standard_error_handle;
     void *std_err;
-    void *runtime_services;
+    struct efi_runtime_services *runtime_services;
     struct efi_boot_services *boot_services;
     u64 nr_table_entries;
     struct efi_config_table_entry *config_table;
@@ -180,6 +195,11 @@ struct efi_system_table {
  * 2.10 table 4.3 (FirmwareRevision is a UINT32 followed by padding). */
 _Static_assert(__builtin_offsetof(struct efi_system_table, con_out) == 64,
                "ConOut must be at offset 64");
+_Static_assert(__builtin_offsetof(struct efi_system_table, runtime_services) == 88,
+               "RuntimeServices must be at offset 88");
+_Static_assert(__builtin_offsetof(struct efi_runtime_services, get_time) == 24,
+               "GetTime is runtime-services slot 0");
+_Static_assert(sizeof(struct efi_time) == 16, "EFI_TIME must be 16 bytes");
 _Static_assert(__builtin_offsetof(struct efi_system_table, boot_services) == 96,
                "BootServices must be at offset 96");
 _Static_assert(__builtin_offsetof(struct efi_system_table, nr_table_entries) == 104,
@@ -536,6 +556,9 @@ struct machine {
     u32 uart_gsiv;
     int uart_kind;        /* SPCR interface type                          */
 
+    u64 rsdp;             /* physical address of the ACPI 2.0+ RSDP       */
+    u64 epoch_seconds;    /* firmware's wall clock at boot, 0 if unknown  */
+
     int psci;             /* 0 = none, 1 = present                        */
     int psci_hvc;         /* 1 = hvc conduit, 0 = smc                     */
 };
@@ -691,6 +714,7 @@ static void acpi_scan(struct efi_system_table *st, struct machine *m)
         stub_puts(st, "osv-efi: no ACPI RSDP in the EFI configuration table\n");
         return;
     }
+    m->rsdp = (u64)(unsigned long)rsdp;
     xsdt = (const u8 *)(unsigned long)rd64(rsdp + 0x18);
     if (!xsdt || !sig_is(xsdt, "XSDT")) {
         stub_puts(st, "osv-efi: no XSDT\n");
@@ -796,6 +820,21 @@ static u64 build_dtb(struct machine *m, void *buf, u64 cap,
      * line and removes the need for fdt_setprop() slack in this buffer. */
     fdt_begin_node(&w, "chosen");
     fdt_prop_str(&w, "bootargs", cmdline);
+    /* The RSDP, for the kernel's ACPI code, which is not given the EFI
+     * system table.  The tables stay in ACPI memory, outside every /memory
+     * range. */
+    if (m->rsdp) {
+        cells[0] = (u32)(m->rsdp >> 32);
+        cells[1] = (u32)m->rsdp;
+        fdt_prop_cells(&w, "osv,acpi-rsdp", cells, 2);
+    }
+    /* The wall clock: arm64 servers have no PL031, only the firmware's
+     * GetTime(), which the kernel cannot call. */
+    if (m->epoch_seconds) {
+        cells[0] = (u32)(m->epoch_seconds >> 32);
+        cells[1] = (u32)m->epoch_seconds;
+        fdt_prop_cells(&w, "osv,boot-time", cells, 2);
+    }
     fdt_end_node(&w);
 
     /* /memory: read by dtb_get_phys_memory() into memory::phys_mem_size and
@@ -974,6 +1013,28 @@ static const char *efi_load_options(efi_handle image, struct efi_system_table *s
     return buf;
 }
 
+/* Seconds since 1970-01-01 from the firmware's clock, taken as UTC as Linux's
+ * rtc-efi does, or 0 if it has none or reports a time outside 1970-2261
+ * (the kernel keeps time in signed 64-bit nanoseconds). */
+static u64 efi_epoch_seconds(struct efi_system_table *st)
+{
+    struct efi_time t;
+    u64 y, m, days;
+
+    if (!st->runtime_services || !st->runtime_services->get_time ||
+        st->runtime_services->get_time(&t, NULL) != EFI_SUCCESS)
+        return 0;
+    if (t.year < 1970 || t.year > 2261 || t.month < 1 || t.month > 12 ||
+        t.day < 1 || t.day > 31 || t.hour > 23 || t.minute > 59 || t.second > 59)
+        return 0;
+    /* Days since the epoch, counting years from March so that the leap day
+     * comes last (the civil-from-days algorithm in reverse). */
+    y = t.year - (t.month <= 2);
+    m = t.month <= 2 ? t.month + 9 : t.month - 3;
+    days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + t.day - 1 - 719468;
+    return days * 86400 + t.hour * 3600 + t.minute * 60 + t.second;
+}
+
 /* ------------------------------------------------------------------ *
  * Entry
  * ------------------------------------------------------------------ */
@@ -1033,6 +1094,7 @@ efi_status osv_efi_main(efi_handle image_handle, struct efi_system_table *st,
 
     stub_memset(&m, 0, sizeof(m));
     acpi_scan(st, &m);
+    m.epoch_seconds = efi_epoch_seconds(st);
 
     /* Allocate the block OSv will own: below 4 GB, because boot.S's boot
      * page tables identity-map only that much, and in descending sizes, so a

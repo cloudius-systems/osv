@@ -17,7 +17,7 @@
 
 #include <osv/drivers_config.h>
 
-#if CONF_drivers_acpi
+#if CONF_drivers_acpi && defined(__x86_64__)
 extern "C" {
 #include "acpi.h"
 }
@@ -76,7 +76,7 @@ unsigned distance(unsigned from, unsigned to)
 
 static const char no_srat[] = "no SRAT";
 
-#if CONF_drivers_acpi
+#if CONF_drivers_acpi && defined(__x86_64__)
 using boost::intrusive::get_parent_from_member;
 
 // Parse the SRAT into t.  Returns nullptr on success, no_srat when the table
@@ -274,7 +274,7 @@ void init()
     s_initialized = true;
 
     const char* why = no_srat;
-#if CONF_drivers_acpi
+#if CONF_drivers_acpi && defined(__x86_64__)
     try {
         topology pending;
         why = parse_srat(pending);
