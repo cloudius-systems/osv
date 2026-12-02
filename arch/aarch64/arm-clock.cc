@@ -59,7 +59,9 @@ arm_clock::arm_clock() {
         pl031 rtc(rtc_address);
 	_boot_time_in_ns = rtc.wallclock_ns();
     } else {
-	_boot_time_in_ns = 0;
+	// Without a PL031, as on UEFI-booted servers, take the firmware's
+	// clock as the UEFI stub read it.
+	_boot_time_in_ns = dtb_get_boot_time() * 1000000000;
     }
 }
 

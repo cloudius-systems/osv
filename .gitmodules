@@ -2,6 +2,10 @@
 	path = external/x64/acpica
 	url = ../../cloudius-systems/acpica
 	ignore = dirty
+[submodule "external/aarch64/acpica"]
+	path = external/aarch64/acpica
+	url = https://github.com/acpica/acpica
+	ignore = dirty
 [submodule "apps"]
 	path = apps
 	url = ../../cloudius-systems/osv-apps
