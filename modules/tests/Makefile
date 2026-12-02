@@ -295,6 +295,7 @@ internal-api-tests += tst-random-flush.so
 internal-api-tests += tst-random-vfs.so
 tests += tst-random-seed.so
 internal-api-tests += tst-random-seed.so
+tests += tst-pin-storm.so
 
 # Tests with special compilation parameters needed...
 $(out)/tests/tst-mmap.so: COMMON += -Wl,-z,now
