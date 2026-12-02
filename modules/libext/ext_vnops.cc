@@ -68,14 +68,17 @@ void free_contiguous_aligned(void* p);
 #define ext_debug(...)
 #endif
 
-// Mark an inode as deleted with a non-zero deletion time before it is freed, so
-// Linux e2fsck does not flag "deleted inode has zero dtime".  lwext4's own
-// delete path uses ext4_inode_set_del_time(inode, -1L), but that symbol is not
-// exported from liblwext4.so, so set the field directly.  0xffffffff is
-// byte-order invariant, so no to_le32() is needed.
+// Mark an inode as deleted before it is freed: a non-zero deletion time, so
+// Linux e2fsck does not flag "deleted inode has zero dtime", and no links, so
+// it does not take a freed directory, whose link count never drops below 2,
+// for one still in use. lwext4's own ext4_dir_rm() does the same, with
+// ext4_inode_set_del_time(inode, -1L), but that symbol is not exported from
+// liblwext4.so, so set the field directly. 0xffffffff is byte-order invariant,
+// so no to_le32() is needed.
 static inline void ext_mark_inode_deleted(struct ext4_inode *inode)
 {
     inode->deletion_time = 0xffffffff;
+    ext4_inode_set_links_cnt(inode, 0);
 }
 
 //Simple RAII struct to automate release of i-node reference
@@ -1070,6 +1073,51 @@ ext_dir_trunc(struct ext4_fs *fs, struct ext4_inode_ref *parent, struct ext4_ino
     return ext4_fs_truncate_inode(dir, 0);
 }
 
+// Drops the link that a removed directory entry, in parent, held on vp's
+// inode (child): a file loses one link, a directory its ".." link to the
+// parent. On the last link, the inode is freed when vp is released.
+static void
+ext_release_unlinked(struct ext4_fs *fs, struct ext4_inode_ref *parent, struct vnode *vp,
+                     struct ext4_inode_ref *child)
+{
+    uint32_t inode_type = ext4_inode_type(&fs->sb, child->inode);
+
+    // A directory's ".." entry was a link to the parent (see ext_dir_link()).
+    if (inode_type == EXT4_INODE_MODE_DIRECTORY) {
+        ext4_fs_inode_links_count_dec(parent);
+        parent->dirty = true;
+    }
+
+    // Don't free the inode, or a file's data, until its vnode is released
+    // (ext_inactive()). A file removed while open must keep its data until
+    // it is closed. And while any vnode for the inode exists, a new file must
+    // not get the inode's number: vget() would return the old vnode for it,
+    // with the old file's type and size.
+    ext_vdata *vdata = (ext_vdata*) vp->v_data;
+    assert(vdata);
+    bool last_link = true;
+    if (inode_type != EXT4_INODE_MODE_DIRECTORY) {
+        int links_cnt = ext4_inode_get_links_cnt(child->inode);
+        if (links_cnt) {
+            ext4_fs_inode_links_count_dec(child);
+            child->dirty = true;
+        }
+        last_link = links_cnt <= 1;
+    }
+    if (last_link) {
+        ext_debug("release_unlinked: will remove i-node=%ld when its vnode is released\n", vp->v_ino);
+        vdata->delete_on_inactive = true;
+        set_inode_to_be_deleted(vp->v_ino);
+    }
+
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    bool extra_avail = ext4_get16(&fs->sb, inode_size) > EXT4_GOOD_OLD_INODE_SIZE;
+    set_inode_time(parent->inode, now, change_inode, extra_avail);
+    set_inode_time(parent->inode, now, modif, extra_avail);
+    parent->dirty = true;
+}
+
 static int
 ext_dir_remove_entry(struct vnode *dvp, struct vnode *vp, char *name)
 {
@@ -1101,38 +1149,7 @@ ext_dir_remove_entry(struct vnode *dvp, struct vnode *vp, char *name)
         return r;
     }
 
-    // Don't free the inode, or a file's data, until its vnode is released
-    // (ext_inactive()). A file removed while open must keep its data until
-    // it is closed. And while any vnode for the inode exists, a new file must
-    // not get the inode's number: vget() would return the old vnode for it,
-    // with the old file's type and size.
-    ext_vdata *vdata = (ext_vdata*) vp->v_data;
-    assert(vdata);
-    bool last_link = true;
-    if (inode_type != EXT4_INODE_MODE_DIRECTORY) {
-        int links_cnt = ext4_inode_get_links_cnt(child._ref.inode);
-        if (links_cnt) {
-            ext4_fs_inode_links_count_dec(&child._ref);
-            child._ref.dirty = true;
-        }
-        last_link = links_cnt <= 1;
-    }
-    if (last_link) {
-        ext_debug("dir_remove_entry: will remove i-node=%ld of %s when its vnode is released\n", vp->v_ino, name);
-        vdata->delete_on_inactive = true;
-        set_inode_to_be_deleted(vp->v_ino);
-    }
-
-    if (r == EOK) {
-        struct timespec now;
-        clock_gettime(CLOCK_REALTIME, &now);
-        bool extra_avail = ext4_get16(&fs->sb, inode_size) > EXT4_GOOD_OLD_INODE_SIZE;
-        set_inode_time(parent._ref.inode, now, change_inode, extra_avail);
-        set_inode_time(parent._ref.inode, now, modif, extra_avail);
-
-        parent._ref.dirty = true;
-    }
-
+    ext_release_unlinked(fs, &parent._ref, vp, &child._ref);
     return r;
 }
 
@@ -1143,6 +1160,83 @@ ext_remove(struct vnode *dvp, struct vnode *vp, char *name)
     return ext_dir_remove_entry(dvp, vp, name);
 }
 
+// The directory entry type of an i-node, as lwext4's ext4_dir_write_entry()
+// sets it for a new entry.
+static uint8_t
+ext_dir_entry_type(struct ext4_sblock *sb, struct ext4_inode *inode)
+{
+    switch (ext4_inode_type(sb, inode)) {
+    case EXT4_INODE_MODE_DIRECTORY:
+        return EXT4_DE_DIR;
+    case EXT4_INODE_MODE_FILE:
+        return EXT4_DE_REG_FILE;
+    case EXT4_INODE_MODE_SOFTLINK:
+        return EXT4_DE_SYMLINK;
+    case EXT4_INODE_MODE_CHARDEV:
+        return EXT4_DE_CHRDEV;
+    case EXT4_INODE_MODE_BLOCKDEV:
+        return EXT4_DE_BLKDEV;
+    case EXT4_INODE_MODE_FIFO:
+        return EXT4_DE_FIFO;
+    case EXT4_INODE_MODE_SOCKET:
+        return EXT4_DE_SOCK;
+    default:
+        return EXT4_DE_UNKNOWN;
+    }
+}
+
+// Makes name, in the directory parent, refer to child, for rename().
+// A new name is added. An existing one, for the file or empty directory
+// tvp, is pointed at child in place, as Linux's ext4_rename() does with
+// ext4_setent(): that needs no new directory space, so a failure leaves the
+// target as it was, and once the entry is rewritten the rename has
+// happened. tvp then loses that link as unlink() or rmdir() would take it:
+// its inode and blocks are freed when its vnode is released
+// (ext_inactive()), not now, in case it is still open.
+static int
+ext_dir_put_entry(struct ext4_inode_ref *parent, char *name, struct ext4_inode_ref *child,
+                  struct vnode *tvp)
+{
+    struct ext4_fs *fs = parent->fs;
+    int r;
+
+    if (!tvp) {
+        return ext4_dir_add_entry(parent, name, strlen(name), child);
+    }
+
+    auto_inode_ref replaced(fs, tvp->v_ino);
+    if (replaced._r != EOK) {
+        return replaced._r;
+    }
+    struct ext4_dir_search_result res;
+    r = ext4_dir_find_entry(&res, parent, name, strlen(name));
+    if (r != EOK) {
+        return r;
+    }
+    ext_debug("rename: pointing %s at i-node=%u in place of i-node=%ld\n", name, child->index, tvp->v_ino);
+    ext4_dir_en_set_inode(res.dentry, child->index);
+    ext4_dir_en_set_inode_type(&fs->sb, res.dentry, ext_dir_entry_type(&fs->sb, child->inode));
+    ext4_trans_set_block_dirty(res.block.buf);
+    // The block is dirty, so the rename has happened even if putting it
+    // back fails: go on, so the replaced inode is released.
+    r = ext4_dir_destroy_result(parent, &res);
+    if (r != EOK) {
+        kprintf("[ext4] rename: failed to release the block of %s: %d\n", name, r);
+    }
+
+    if (ext4_inode_is_type(&fs->sb, replaced._ref.inode, EXT4_INODE_MODE_DIRECTORY)) {
+        // The rename has happened, so it succeeds; if the replaced
+        // directory's blocks cannot be given back, they leak.
+        int tr = ext_dir_trunc(fs, parent, &replaced._ref);
+        if (tr != EOK) {
+            kprintf("[ext4] rename: failed to truncate the replaced directory i-node=%ld: %d\n",
+                    tvp->v_ino, tr);
+        }
+    }
+    ext_release_unlinked(fs, parent, tvp, &replaced._ref);
+    return EOK;
+}
+
 static int
 ext_rename(struct vnode *sdvp, struct vnode *svp, char *snm,
            struct vnode *tdvp, struct vnode *tvp, char *tnm)
@@ -1150,19 +1244,24 @@ ext_rename(struct vnode *sdvp, struct vnode *svp, char *snm,
     ext_debug("rename\n");
     struct ext4_fs *fs = (struct ext4_fs *)sdvp->v_mount->m_data;
 
+    // Both names are one file: two hard links, or one entry reached through
+    // two paths. rename() then does nothing, as POSIX says; rewriting the
+    // entry in place would release the file that the entry keeps.
+    if (svp == tvp) {
+        return EOK;
+    }
+
     int r = EOK;
-    if (tvp) {
-        // Remove destination file, first ... if exists
-        ext_debug("rename removing %s from the target directory\n", tnm);
-        auto_inode_ref target_dir(fs, tdvp->v_ino);
-        if (target_dir._r != EOK) {
-            return target_dir._r;
-        }
-        /* Remove entry from target directory */
-        r = ext4_dir_remove_entry(&target_dir._ref, tnm, strlen(tnm));
+    // lwext4 doesn't export the function that updates a directory block's
+    // checksum, so with metadata checksums ext_dir_put_entry() cannot
+    // rewrite the target's entry. Remove it first instead; a failure to add
+    // the new entry then loses the target.
+    if (tvp && ext4_sb_feature_ro_com(&fs->sb, EXT4_FRO_COM_METADATA_CSUM)) {
+        r = ext_dir_remove_entry(tdvp, tvp, tnm);
         if (r != EOK) {
             return r;
         }
+        tvp = nullptr;
     }
 
     auto_inode_ref src_dir(fs, sdvp->v_ino);
@@ -1177,19 +1276,17 @@ ext_rename(struct vnode *sdvp, struct vnode *svp, char *snm,
 
     /* Same directory ? */
     if (sdvp == tdvp) {
-        // Add new entry to the same directory
-        r = ext4_dir_add_entry(&src_dir._ref, tnm, strlen(tnm), &src_entry._ref);
+        r = ext_dir_put_entry(&src_dir._ref, tnm, &src_entry._ref, tvp);
         if (r != EOK) {
             return r;
         }
     } else {
-        // Add new entry to the destination directory
         auto_inode_ref dest_dir(fs, tdvp->v_ino);
         if (dest_dir._r != EOK) {
             return dest_dir._r;
         }
 
-        r = ext4_dir_add_entry(&dest_dir._ref, tnm, strlen(tnm), &src_entry._ref);
+        r = ext_dir_put_entry(&dest_dir._ref, tnm, &src_entry._ref, tvp);
         if (r != EOK) {
             return r;
         }
@@ -1225,8 +1322,14 @@ ext_rename(struct vnode *sdvp, struct vnode *svp, char *snm,
 #endif
         }
 
-        ext4_fs_inode_links_count_inc(&dest_dir._ref);
-        dest_dir._ref.dirty = true;
+        // The directory's ".." link moves from the old parent to the new
+        // one. Within the same directory, the parent's link count stays.
+        if (sdvp != tdvp) {
+            ext4_fs_inode_links_count_inc(&dest_dir._ref);
+            dest_dir._ref.dirty = true;
+            ext4_fs_inode_links_count_dec(&src_dir._ref);
+            src_dir._ref.dirty = true;
+        }
     }
 
     /* Remove old entry from the source directory */

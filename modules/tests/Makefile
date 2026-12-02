@@ -151,6 +151,7 @@ ext-only-tests := tst-readdir.so tst-concurrent-read.so tst-fs-link.so
 ext-only-tests += tst-ext-readlink.so
 ext-only-tests += tst-ext4-rw.so
 ext-only-tests += tst-ext-concurrent-io.so
+ext-only-tests += tst-ext-rename-full.so
 
 specific-fs-tests := $($(fs_type)-only-tests)
 
@@ -265,6 +266,7 @@ tests += tst-numa.so
 tests += tst-pthread-cleanup.so
 tests += tst-random-flush.so
 tests += tst-ramfs-rename.so
+tests += tst-rename-links.so
 tests += tst-dentry-rename-child.so
 tests += misc-tcp-syncache-flood.so
 tests += tst-umount-vget.so
