@@ -13,6 +13,7 @@
 // a subdirectory. Passes on Linux too:
 //   g++ tests/tst-rename-links.cc -o /tmp/tst-rename-links && /tmp/tst-rename-links /tmp
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -50,6 +51,34 @@ static nlink_t links(const std::string& p)
     return stat(p.c_str(), &st) == 0 ? st.st_nlink : 0;
 }
 
+static std::string read_file(const std::string& p)
+{
+    char buf[64] = {};
+    int fd = open(p.c_str(), O_RDONLY);
+    if (fd < 0 || read(fd, buf, sizeof(buf) - 1) < 0) {
+        buf[0] = 0;
+    }
+    close(fd);
+    return buf;
+}
+
+// The type that readdir() reports for name in dir, or DT_UNKNOWN if the
+// name is not there.
+static unsigned char listed_type(const std::string& dir, const char* name)
+{
+    unsigned char type = DT_UNKNOWN;
+    DIR* d = opendir(dir.c_str());
+    while (struct dirent* e = d ? readdir(d) : nullptr) {
+        if (!strcmp(e->d_name, name)) {
+            type = e->d_type;
+        }
+    }
+    if (d) {
+        closedir(d);
+    }
+    return type;
+}
+
 int main(int argc, char** argv)
 {
     base = std::string(argc > 1 ? argv[1] : "/tmp") + "/tst-rename-links";
@@ -84,6 +113,8 @@ int main(int argc, char** argv)
     make_file(path("h1"), "linked");
     link(path("h1").c_str(), path("h2").c_str());
     make_file(path("s"), "s");
+    report(rename(path("h1").c_str(), path("h2").c_str()) == 0, "rename h1 over its link h2");
+    report(links(path("h1")) == 2 && links(path("h2")) == 2, "a rename between links does nothing");
     report(rename(path("s").c_str(), path("h1").c_str()) == 0, "rename s over h1");
     report(links(path("h2")) == 1, "h2 has one link left");
 
@@ -112,10 +143,39 @@ int main(int argc, char** argv)
     report(rename(path("e/m2").c_str(), path("e/x").c_str()) == 0, "rename e/m2 over empty e/x");
     report(links(path("e")) == 3, "replacing a subdirectory keeps e's link count");
 
+    // Check that a file renamed over a file in another directory takes its
+    // name there, and the name lists the right type: a symbolic link over
+    // a file, and a file over a symbolic link.
+    make_file(path("d/f"), "d/f data");
+    make_file(path("e/f"), "e/f data");
+    report(rename(path("d/f").c_str(), path("e/f").c_str()) == 0, "rename d/f over e/f");
+    report(read_file(path("e/f")) == "d/f data" && links(path("e/f")) == 1 &&
+           links(path("d/f")) == 0, "e/f is the file from d, d/f is gone");
+    symlink("e/f", path("l").c_str());
+    make_file(path("g"), "g data");
+    report(rename(path("l").c_str(), path("g").c_str()) == 0, "rename a symbolic link over g");
+    report(listed_type(base, "g") == DT_LNK && read_file(path("g")) == "d/f data",
+           "g is the symbolic link, listed as one");
+    make_file(path("l"), "l data");
+    report(rename(path("l").c_str(), path("g").c_str()) == 0, "rename a file over the link g");
+    report(listed_type(base, "g") == DT_REG && read_file(path("g")) == "l data",
+           "g is the file, listed as one");
+
+    // Check that a directory that rename() replaces in another directory
+    // gives back its link there, and the moved directory's link moves.
+    mkdir(path("d/y").c_str(), 0755);
+    report(links(path("d")) == 3, "d has three links with d/y");
+    report(rename(path("e/x").c_str(), path("d/y").c_str()) == 0, "rename e/x over empty d/y");
+    report(links(path("d")) == 3 && links(path("e")) == 2,
+           "d keeps three links, e has two");
+    report(listed_type(path("d"), "y") == DT_DIR, "d/y is listed as a directory");
+
     unlink(path("old").c_str());
     unlink(path("h1").c_str());
     unlink(path("h2").c_str());
-    rmdir(path("e/x").c_str());
+    unlink(path("e/f").c_str());
+    unlink(path("g").c_str());
+    rmdir(path("d/y").c_str());
     rmdir(path("e").c_str());
     rmdir(path("d").c_str());
     rmdir(base.c_str());
