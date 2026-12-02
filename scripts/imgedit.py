@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 
 import sys, struct
+import os
 import subprocess
 import time
 
@@ -8,6 +9,13 @@ from nbd_client import nbd_client
 from random import randint
 
 _devnull = open('/dev/null', 'w')
+
+# The image argument may carry a qemu "-f raw " prefix (see nbd_file); strip it
+# when the plain path is needed, e.g. to stat the file.
+def img_path(name):
+    if name.startswith("-f raw "):
+        return name[7:]
+    return name
 
 cmd = sys.argv[1]
 args = sys.argv[2:]
@@ -165,6 +173,35 @@ elif cmd == 'setsize_aarch64':
     f = nbd_file(img)
     f.seek(0x10)
     f.write(struct.pack('<Q', size))
+    # The image is also a PE/COFF EFI application (see _head in
+    # arch/aarch64/preboot.S), whose size fields are known only now.  The PE
+    # header offset is at 0x3c; an image without a PE header has 0 there.
+    f.seek(0x3c)
+    (pe_off,) = struct.unpack('<I', f.read(4))
+    if pe_off != 0:
+        f.seek(pe_off)
+        if f.read(4) != b'PE\0\0':
+            raise Exception('%s: no PE header at offset 0x%x' % (img, pe_off))
+        # `size` is the size in memory, .bss included: SizeOfImage and
+        # VirtualSize.  SizeOfCode and SizeOfRawData count bytes in the
+        # file; firmware refuses an image whose raw size runs past EOF.
+        file_size = os.path.getsize(img_path(img))
+        mem_size = size
+        raw_size = file_size - 0x1000
+        coff = pe_off + 4
+        # The section table follows the optional header.
+        f.seek(coff + 16)
+        (opt_size,) = struct.unpack('<H', f.read(2))
+        opt = coff + 20
+        sec = opt + opt_size
+        f.seek(opt + 4)                 # SizeOfCode      (in the file)
+        f.write(struct.pack('<I', raw_size))
+        f.seek(opt + 56)                # SizeOfImage     (in memory)
+        f.write(struct.pack('<I', mem_size))
+        f.seek(sec + 8)                 # VirtualSize     (in memory)
+        f.write(struct.pack('<I', mem_size - 0x1000))
+        f.seek(sec + 16)                # SizeOfRawData   (in the file)
+        f.write(struct.pack('<I', raw_size))
     f.close()
 elif cmd == 'setpartition':
     img = args[0]

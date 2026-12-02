@@ -153,6 +153,11 @@ def start_osv_qemu(options):
         if options.hypervisor == 'qemu':
             args += ["-machine", "gic-version=%s" % options.gic_version, "-cpu", "cortex-a57"]
         args += ["-machine", "virt"]
+        if options.uefi:
+            # The firmware loads -kernel through fw_cfg and starts it as an
+            # EFI application, with -append as its load options, and the
+            # machine is described by ACPI instead of a device tree.
+            args += ["-machine", "acpi=on", "-bios", options.uefi]
 
     if options.hypervisor == 'qemu_microvm' and options.arch != 'aarch64':
         args += [
@@ -657,6 +662,8 @@ if __name__ == "__main__":
                         help="Path to an optional disk image that should be attached to the instance as NVMe device")
     parser.add_argument("--pass-pci", action="store",
                         help="passthrough a pci device in given slot if bound to vfio driver")
+    parser.add_argument("--uefi", action="store", nargs="?", const="/usr/share/edk2/aarch64/QEMU_EFI.silent.fd",
+                        help="boot aarch64 through this UEFI firmware (default: %(const)s), with ACPI")
     parser.add_argument("--gic-version", action="store", default="max",
                         help="specify GIC version (only applicable on aarch64)")
     parser.add_argument("--virtio-blk-queues", action="store", type=int, default=1,
