@@ -106,23 +106,36 @@ class SupervisedProcess:
         self.has_errors = False
         self.show_output = show_output
         self.show_output_on_error = show_output_on_error
+        self.scan_for_failed_to_load_object_error = scan_for_failed_to_load_object_error
+        self.osv_started = False
 
         self.output_collector_thread = threading.Thread(target=self._output_collector)
-        self.output_collector_thread.start()
-        self.scan_for_failed_to_load_object_error = scan_for_failed_to_load_object_error
         self.line_with_err = ""
+        self.output_collector_thread.start()
+
+    def _scan_line(self, line):
+        if not self.has_errors and scan_errors(line,self.scan_for_failed_to_load_object_error):
+            self.has_errors = True
+            self.line_with_err = line
+            if self.show_output_on_error and not self.show_output:
+                sys.stdout.write(self.output)
+                sys.stdout.flush()
+                self.show_output = True
 
     def _output_collector(self):
         def append_line(line):
             self.cv.acquire()
 
-            if not self.has_errors and scan_errors(line,self.scan_for_failed_to_load_object_error):
-                self.has_errors = True
-                self.line_with_err = line
-                if self.show_output_on_error and not self.show_output:
-                    sys.stdout.write(self.output)
-                    sys.stdout.flush()
-                    self.show_output = True
+            # Firmware (SeaBIOS, UEFI) prints before OSv does, and its
+            # messages can match the error patterns, so the scan starts at
+            # the first line that shows OSv's banner (or the UEFI stub's,
+            # "osv-efi: OSv UEFI stub"); firmware escape sequences can come
+            # first on that line.  If no banner comes, every line is scanned
+            # once the guest exits.
+            if 'OSv ' in line:
+                self.osv_started = True
+            if self.osv_started:
+                self._scan_line(line)
 
             if self.show_output:
                 sys.stdout.write(line)
@@ -152,6 +165,9 @@ class SupervisedProcess:
             append_line(line)
 
         self.cv.acquire()
+        if not self.osv_started:
+            for line in self.lines:
+                self._scan_line(line)
         self.output_collector_done = True
         self.cv.notify()
         self.cv.release()
