@@ -301,6 +301,7 @@ internal-api-tests += tst-random-flush.so
 internal-api-tests += tst-random-vfs.so
 tests += tst-random-seed.so
 internal-api-tests += tst-random-seed.so
+tests += tst-pin-storm.so
 
 # Named locales (conf_locale=1, which reaches this Makefile via the
 # environment like conf_zfs): tst-locale-data checks either mode. With

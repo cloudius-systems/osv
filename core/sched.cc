@@ -622,44 +622,76 @@ void thread::pin(cpu *target_cpu)
         migrate_disable();
         t._pinned = true;
     }
-    cpu *source_cpu = cpu::current();
-    if (source_cpu == target_cpu) {
-        return;
-    }
-    // We want to wake this thread on the target CPU, but can't do this while
-    // it is still running on this CPU. So we need a different thread to
-    // complete the wakeup. We could re-used an existing thread (e.g., the
-    // load balancer thread) but a "good-enough" dirty solution is to
-    // temporarily create a new ad-hoc thread, "wakeme".
-    bool do_wakeme = false;
-    thread_unique_ptr wakeme(thread::make_unique([&] () {
-        wait_until([&] { return do_wakeme; });
-        t.wake();
-    }, sched::thread::attr().pin(source_cpu)));
-    wakeme->start();
+    // A concurrent wake() or another thread's pin() of this thread can keep
+    // it from moving in one pass (see below), so try until it runs on the
+    // target.
+    for (cpu *source_cpu; (source_cpu = cpu::current()) != target_cpu;) {
+        // We want to wake this thread on the target CPU, but can't do this
+        // while it is still running on this CPU. So we need a different thread
+        // to complete the wakeup. We could re-use an existing thread (e.g., the
+        // load balancer thread) but a "good-enough" dirty solution is to
+        // temporarily create a new ad-hoc thread, "wakeme".
+        //
+        // wakeme also moves t to the target CPU, because only it can do so
+        // safely: until t has switched out, t is still this CPU's running
+        // thread, and the scheduler call below must find t's CPU, its
+        // per-CPU variables and its runtime as they were.  Changing them
+        // first would make that call account t's run time to the target CPU
+        // and move this CPU's preemption timer in and out of the target CPU's
+        // timer list, without the target's interrupts disabled.
+        bool do_wakeme = false;
+        thread_unique_ptr wakeme(thread::make_unique([&] () {
+            wait_until([&] { return do_wakeme; });
+            // wakeme is pinned to source_cpu and was woken there with
+            // interrupts disabled, so t has switched out by now.  Move it the
+            // way load_balance() moves a queued thread; the target CPU
+            // resumes its timers and converts its runtime when it enqueues
+            // it.  t must still belong to this CPU: another thread's
+            // pin(&t, ...) may have moved it meanwhile, and only code on this
+            // CPU can move it off this CPU, so the check holds under irq_lock.
+            // The exchange keeps a concurrent wake() from queueing t on this
+            // CPU while it is being moved.  If either check fails, wakeme
+            // leaves t alone and pin() tries again.
+            WITH_LOCK(irq_lock) {
+                auto expected = status::waiting;
+                if (t.tcpu() == cpu::current() &&
+                    t._detached_state->st.compare_exchange_strong(expected, status::waking)) {
+                    trace_sched_migrate(&t, target_cpu->id);
+                    t.stat_migrations.incr();
+                    t.suspend_timers();
+                    t._runtime.export_runtime();
+                    t._detached_state->_cpu = target_cpu;
+                    t.remote_thread_local_var(::percpu_base) = target_cpu->percpu_base;
+                    t.remote_thread_local_var(current_cpu) = target_cpu;
+                    t._detached_state->st.store(status::waiting);
+                }
+            }
+            t.wake();
+        }, sched::thread::attr().pin(source_cpu)));
+        wakeme->start();
 #if CONF_lazy_stack
-    sched::ensure_next_stack_page_if_preemptable();
+        sched::ensure_next_stack_page_if_preemptable();
 #endif
-    WITH_LOCK(irq_lock) {
-        trace_sched_migrate(&t, target_cpu->id);
-        t.stat_migrations.incr();
-        t.suspend_timers();
-        t._runtime.export_runtime();
-        t._detached_state->_cpu = target_cpu;
-        percpu_base = target_cpu->percpu_base;
-        current_cpu = target_cpu;
-        t._runtime.update_after_sleep();
-        t._detached_state->st.store(thread::status::waiting);
-        // Note that wakeme is on the same CPU, and irq is disabled,
-        // so it will not actually run until we stop running.
-        wakeme->wake_with_irq_or_preemption_disabled([&] { do_wakeme = true; });
+        WITH_LOCK(irq_lock) {
+            // Note that wakeme is on source_cpu, and irq is disabled, so it
+            // will not actually run until we stop running.  Starting it may
+            // have preempted us, and another thread's pin(&t, ...) may have
+            // moved us meanwhile: then only let wakeme finish, and try again
+            // from the CPU we are on now.
+            if (cpu::current() == source_cpu) {
+                t._detached_state->st.store(thread::status::waiting);
+                wakeme->wake_with_irq_or_preemption_disabled([&] { do_wakeme = true; });
 #ifdef __aarch64__
-        reschedule_from_interrupt(source_cpu, false, thyst);
+                reschedule_from_interrupt(source_cpu, false, thyst);
 #else
-        source_cpu->reschedule_from_interrupt();
+                source_cpu->reschedule_from_interrupt();
 #endif
+            } else {
+                wakeme->wake_with_irq_or_preemption_disabled([&] { do_wakeme = true; });
+            }
+        }
+        // wakeme will be implicitly join()ed here.
     }
-    // wakeme will be implicitly join()ed here.
 }
 
 // function to pin another thread:
