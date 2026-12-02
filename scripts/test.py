@@ -33,6 +33,7 @@ qemu_disabled_list= [
 
 firecracker_disabled_list= [
     "blk_all_devices_nvme",
+    "blk_nvme_dirty_memory",
     "tracing_smoke_test",
     "tcp_syncache_flood_on_qemu",
     "tcp_close_without_reading_on_qemu"
@@ -40,6 +41,7 @@ firecracker_disabled_list= [
 
 linux_ld_disabled_list= [
     "blk_all_devices_nvme",
+    "blk_nvme_dirty_memory",
     "tracing_smoke_test",
     "tcp_close_without_reading_on_fc",
     "tcp_syncache_flood_on_qemu",
