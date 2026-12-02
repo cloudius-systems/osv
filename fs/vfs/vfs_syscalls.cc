@@ -1423,7 +1423,8 @@ sys_fchdir(struct file *fp, char *cwd)
 	 * point, so prepend the mount point (unless it is the root, "/").
 	 */
 	const char *mpath = fp->f_dentry->d_mount->m_path;
-	const char *dpath = fp->f_dentry->d_path;
+	std::string dpath_copy = dentry_path(fp->f_dentry.get());
+	const char *dpath = dpath_copy.c_str();
 	if (!strcmp(mpath, "/")) {
 		strlcpy(cwd, dpath, PATH_MAX);
 	} else {
@@ -1633,9 +1634,9 @@ sys_utimensat(int dirfd, const char *pathname, const struct timespec times[2], i
 	    return ENOTDIR;
 
 	if (pathname)
-	    ap = std::string(fp->f_dentry->d_path) + "/" + pathname;
+	    ap = dentry_path(fp->f_dentry.get()) + "/" + pathname;
 	else
-	    ap = fp->f_dentry->d_path;
+	    ap = dentry_path(fp->f_dentry.get());
 
 	ap = std::string(fp->f_dentry->d_mount->m_path) + "/" + ap;
     }
@@ -1680,7 +1681,7 @@ sys_futimens(int fd, const struct timespec times[2])
     if (!fp->f_dentry)
         return EBADF;
 
-    std::string pathname = std::string(fp->f_dentry->d_mount->m_path) + fp->f_dentry->d_path;
+    std::string pathname = std::string(fp->f_dentry->d_mount->m_path) + dentry_path(fp->f_dentry.get());
     auto error = sys_utimensat(AT_FDCWD, pathname.c_str(), times, 0, false);
     return error;
 }
