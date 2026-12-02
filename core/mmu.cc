@@ -2404,6 +2404,12 @@ std::string procfs_maps()
     std::string output;
     WITH_LOCK(vma_list_mutex.for_read()) {
         for (auto& vma : vma_list) {
+            // Skip the empty vmas that mark the edges of the list
+            // (lower_vma_limit and upper_vma_limit): they aren't mappings,
+            // and Linux never lists an empty range.
+            if (vma.start() == vma.end()) {
+                continue;
+            }
             char read    = vma.perm() & perm_read  ? 'r' : '-';
             char write   = vma.perm() & perm_write ? 'w' : '-';
             char execute = vma.perm() & perm_exec  ? 'x' : '-';
