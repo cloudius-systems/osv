@@ -970,9 +970,8 @@ static u64 build_dtb(struct machine *m, void *buf, u64 cap,
     }
 
     /* No PCI node: the host bridge's windows and interrupt routing are AML
-     * in the DSDT (_CRS, _PRT), which this stub cannot evaluate, and a
-     * guessed window would mis-program BARs.  Without the node the kernel
-     * boots without PCI. */
+     * in the DSDT (_CRS, _PRT), which the kernel evaluates with ACPICA from
+     * the RSDP in /chosen. */
 
     fdt_end_node(&w);   /* / */
 
