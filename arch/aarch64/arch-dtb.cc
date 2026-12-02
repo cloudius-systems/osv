@@ -193,6 +193,32 @@ static void dtb_for_each_memory_range(F f)
     }
 }
 
+int dtb_get_extra_memory(u64 *addr, size_t *len, int max)
+{
+    if (!dtb)
+        return 0;
+    // Only a tree from the UEFI stub lists RAM that way; other loaders'
+    // further memory ranges keep being ignored.
+    int chosen = fdt_path_offset(dtb, "/chosen");
+    if (chosen < 0 || !fdt_getprop(dtb, chosen, "osv,uefi-memory", nullptr))
+        return 0;
+    // dtb_get_phys_memory() extends the kernel's bank over every range that
+    // starts where the bank ends, and the stub can list one there, so only
+    // the ranges outside that bank are extra.
+    u64 bank_start;
+    u64 bank_end = dtb_get_phys_memory(&bank_start);
+    bank_end += bank_start;
+    int n = 0;
+    dtb_for_each_memory_range([&](u64 base, u64 size) {
+        if (n < max && (base + size <= bank_start || base >= bank_end)) {
+            addr[n] = base;
+            len[n] = size;
+            n++;
+        }
+    });
+    return n;
+}
+
 size_t dtb_get_phys_memory(u64 *addr)
 {
     if (!dtb)
