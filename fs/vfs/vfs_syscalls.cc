@@ -109,6 +109,17 @@ out:
 	return (error);
 }
 
+/*
+ * Return ENOENT if dvp is a directory that rmdir() or rename() has removed,
+ * so that no new entry goes into it, as Linux does.  NB: the caller holds
+ * dvp's lock, as the call that removed it did when it set VDEAD.
+ */
+static int
+check_dir_alive(struct vnode *dvp)
+{
+	return (dvp->v_flags & VDEAD) ? ENOENT : 0;
+}
+
 OSV_LIBSOLARIS_API int
 sys_open(char *path, int flags, mode_t mode, struct file **fpp)
 {
@@ -130,7 +141,8 @@ sys_open(char *path, int flags, mode_t mode, struct file **fpp)
 				return error;
 
 			vn_lock(ddp->d_vnode);
-			if ((error = vn_access(ddp->d_vnode, VWRITE)) != 0) {
+			if ((error = vn_access(ddp->d_vnode, VWRITE)) != 0 ||
+			    (error = check_dir_alive(ddp->d_vnode)) != 0) {
 				vn_unlock(ddp->d_vnode);
 				drele(ddp);
 				return error;
@@ -468,23 +480,45 @@ sys_fstat(struct file *fp, struct stat *st)
 }
 
 /*
- * Return 0 if directory is empty
+ * Return 0 if the directory is empty, ENOTEMPTY if it is not, or the error
+ * that reading it gave.
+ *
+ * NB: the caller holds the directory's vnode lock, and keeps it until it
+ * has removed or replaced the directory: every call that adds an entry to a
+ * directory holds that directory's lock, so none can add one in between.
+ * The directory is read through dp, not looked up by path, because a path
+ * lookup locks the directory's ancestors, which the caller may not take
+ * while it holds the directory.
  */
 static int
-check_dir_empty(char *path)
+check_dir_empty(struct dentry *dp)
 {
+	struct vnode *vp = dp->d_vnode;
 	int error;
 	struct file *fp;
 	struct dirent dir;
 
 	DPRINTF(VFSDB_SYSCALL, ("check_dir_empty\n"));
 
-	error = sys_open(path, O_RDONLY, 0, &fp);
-	if (error)
-		goto out_error;
+	try {
+		fileref f = make_file<vfs_file>(FREAD);
+		fp = f.get();
+		fhold(fp);
+	} catch (int err) {
+		return err;
+	}
+	fp->f_dentry = dentry_ref(dp);
 
+	error = VOP_OPEN(vp, fp);
+	if (error) {
+		// As in sys_open(): fp was never opened, so it is not closed.
+		delete fp;
+		return error;
+	}
+
+	dir.d_name[0] = '\0';
 	do {
-		error = sys_readdir(fp, &dir);
+		error = VOP_READDIR(vp, fp, &dir);
 		if (error != 0 && error != EACCES)
 			break;
 	} while (!strcmp(dir.d_name, ".") || !strcmp(dir.d_name, ".."));
@@ -497,7 +531,6 @@ check_dir_empty(char *path)
 		error = ENOTEMPTY;
 	}
 	fdrop(fp);
-out_error:
 	return error;
 }
 
@@ -611,6 +644,8 @@ sys_mkdir(char *path, mode_t mode)
 	vn_lock(ddp->d_vnode);
 	if ((error = vn_access(ddp->d_vnode, VWRITE)) != 0)
 		goto out;
+	if ((error = check_dir_alive(ddp->d_vnode)) != 0)
+		goto out;
 	mode &= ~S_IFMT;
 	mode |= S_IFDIR;
 
@@ -634,8 +669,6 @@ sys_rmdir(char *path)
 
 	DPRINTF(VFSDB_SYSCALL, ("sys_rmdir: path=%s\n", path));
 
-	if ((error = check_dir_empty(path)) != 0)
-		return error;
 	if ((error = lookup(path, &ddp, &name)) != 0)
 		return error;
 
@@ -654,8 +687,6 @@ sys_rmdir(char *path)
 
 	vp = dp->d_vnode;
 	vn_lock(vp);
-	if ((error = vn_access(vp, VWRITE)) != 0)
-		goto out_unlock;
 	if (vp->v_type != VDIR) {
 		error = ENOTDIR;
 		goto out_unlock;
@@ -664,9 +695,15 @@ sys_rmdir(char *path)
 		error = EBUSY;
 		goto out_unlock;
 	}
+	/* Under vp's lock, which every call adding an entry to vp holds. */
+	if ((error = check_dir_empty(dp)) != 0)
+		goto out_unlock;
+	if ((error = vn_access(vp, VWRITE)) != 0)
+		goto out_unlock;
 	error = VOP_RMDIR(ddp->d_vnode, vp, name);
 
 	if (!error) {
+		vp->v_flags |= VDEAD;
 		osv_inotify_notify(path, IN_DELETE, 1, 0);
 	}
 	vn_unlock(vp);
@@ -715,6 +752,8 @@ sys_mknod(char *path, mode_t mode)
 
 	vn_lock(ddp->d_vnode);
 	if ((error = vn_access(ddp->d_vnode, VWRITE)) != 0)
+		goto out;
+	if ((error = check_dir_alive(ddp->d_vnode)) != 0)
 		goto out;
 	if (S_ISDIR(mode))
 		error = VOP_MKDIR(ddp->d_vnode, name, mode);
@@ -845,12 +884,6 @@ sys_rename(char *src, char *dest)
 		/* POSIX: if both names refer to the same file, do nothing. */
 		if (vp2 == vp1)
 			goto err2;
-		/* This opens and reads the target, so it must run before any
-		 * vnode below is locked. */
-		if (vp2->v_type == VDIR && check_dir_empty(dest)) {
-			error = EEXIST;
-			goto err2;
-		}
 	} else if (error == ENOENT) {
 		if (vp1->v_type != VDIR && ts == true) {
 			error = ENOTDIR;
@@ -915,6 +948,8 @@ sys_rename(char *src, char *dest)
 	    goto err2;
 	if ((error = vn_access(dvp2, VWRITE)) != 0)
 	    goto err2;
+	if ((error = check_dir_alive(dvp2)) != 0)
+	    goto err2;
 
 	/* The source and dest must be same file system */
 	if (dvp1->v_mount != dvp2->v_mount) {
@@ -922,10 +957,22 @@ sys_rename(char *src, char *dest)
 		goto err2;
 	}
 
+	/* Linux: the root, or a mount point, cannot be replaced. */
+	if (vp2 && (vp2->v_flags & VROOT)) {
+		error = EBUSY;
+		goto err2;
+	}
+	/* Under vp2's lock, which every call adding an entry to vp2 holds. */
+	if (vp2 && vp2->v_type == VDIR && (error = check_dir_empty(dp2)) != 0)
+		goto err2;
+
 	error = VOP_RENAME(dvp1, vp1, sname, dvp2, vp2, dname);
 
 	/* Touch the dentry cache only if the filesystem renamed the entry. */
 	if (!error) {
+		/* Unless both names were one directory, which stays. */
+		if (vp2 && vp2 != vp1 && vp2->v_type == VDIR)
+			vp2->v_flags |= VDEAD;
 		dentry_move(dp1, ddp2, dname);
 		if (dp2)
 			dentry_remove(dp2);
@@ -1013,6 +1060,9 @@ sys_symlink(const char *oldpath, const char *newpath)
 	if ((error = vn_access(newdirdp->d_vnode, VWRITE)) != 0) {
 		goto out;
 	}
+	if ((error = check_dir_alive(newdirdp->d_vnode)) != 0) {
+		goto out;
+	}
 
 	/* oldpath may not be const char * to VOP_SYMLINK - need to copy */
 	size_t tocopy;
@@ -1081,6 +1131,8 @@ sys_link(char *oldpath, char *newpath)
 
 	/* Write access to the dir containing newpath is required */
 	if ((error = vn_access(newdirdp->d_vnode, VWRITE)) != 0)
+		goto out1;
+	if ((error = check_dir_alive(newdirdp->d_vnode)) != 0)
 		goto out1;
 
 	/* Map newpath into dentry hash with the same vnode as oldpath */

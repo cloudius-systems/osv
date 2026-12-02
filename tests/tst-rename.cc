@@ -365,7 +365,7 @@ BOOST_AUTO_TEST_CASE(test_renaming_directory_to_non_empty_directory)
     fs::path dst = make_dir(dir / "dir2");
 
     prepare_file(dst / "file2");
-    assert_rename_fails(src, dst, {ENOTEMPTY, EEXIST});
+    assert_rename_fails(src, dst, {ENOTEMPTY});
 }
 
 BOOST_AUTO_TEST_CASE(test_renaming_directory_to_empty_directory)
