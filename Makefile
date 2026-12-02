@@ -629,8 +629,21 @@ include $(libfdt_base)/Makefile.libfdt
 libfdt-source := $(patsubst %.c, $(libfdt_base)/%.c, $(LIBFDT_SRCS))
 libfdt = $(patsubst %.c, %.o, $(libfdt-source))
 
-$(out)/preboot.elf: arch/$(arch)/preboot.ld $(out)/arch/$(arch)/preboot.o
-	$(call quiet, $(LD) -o $@ -T $^, LD $@)
+# The UEFI stub (arch/aarch64/efi-stub.c): freestanding and position
+# independent with no dynamic relocations, since the PE header declares none.
+# -fno-jump-tables keeps switch statements from needing address tables.
+efi-stub-flags = -ffreestanding -fno-stack-protector -fno-builtin -fpie \
+	-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-jump-tables \
+	-fno-common -Os -Wall -Wextra -Werror -mgeneral-regs-only
+
+$(out)/arch/$(arch)/efi-stub.o: arch/$(arch)/efi-stub.c
+	$(makedir)
+	$(call quiet, $(CC) $(efi-stub-flags) -c -o $@ $<, CC arch/$(arch)/efi-stub.c)
+
+$(out)/preboot.elf: arch/$(arch)/preboot.ld $(out)/arch/$(arch)/preboot.o \
+		$(out)/arch/$(arch)/efi-stub.o
+	$(call quiet, $(LD) -o $@ -T $(filter %.ld, $^) $(filter %.o, $^), LD $@)
+	$(call very-quiet, CROSS_PREFIX=$(CROSS_PREFIX) scripts/check-efi-stub.sh $@ $(out)/arch/$(arch)/efi-stub.o)
 
 $(out)/preboot.bin: $(out)/preboot.elf
 	$(call quiet, $(OBJCOPY) -O binary $^ $@, OBJCOPY $@)
