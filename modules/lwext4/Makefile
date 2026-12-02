@@ -36,10 +36,26 @@ lwext4: $(module_out)/src/liblwext4.so
 # revision.
 lwext4_commit?=6f6d8f7c509da696e71e80cc5a59abfc48e4971b
 
+# Fixes not yet in lwext4 or the osvunikernel fork, applied in order to the
+# pinned checkout. Each patch says where it comes from; drop it once the
+# pinned commit carries the fix. A patch that does not apply fails the build.
+lwext4_patches := $(sort $(wildcard $(module-dir)/patches/*.patch))
+
 upstream/lwext4/.git:
 	mkdir -p $(module-dir)/upstream && cd $(module-dir)/upstream && \
 	git clone https://github.com/osvunikernel/lwext4.git && \
 	cd lwext4 && git checkout --detach $(lwext4_commit)
+
+# The stamp records that the patches were applied, so they are applied once
+# per checkout. A new or changed patch needs `make clean`, and so do a
+# removed patch and a new lwext4_commit, which the stamp does not detect.
+upstream/lwext4/.patched: $(lwext4_patches) | upstream/lwext4/.git
+	cd $(module-dir)/upstream/lwext4 && \
+	if [ -e .patched ]; then \
+		echo "lwext4: patches changed; run make clean" >&2; exit 1; \
+	fi && \
+	for p in $(lwext4_patches); do patch -p1 --forward < $$p || exit 1; done && \
+	touch .patched
 
 # When cross-compiling, tell CMake so, and don't let it try to link a test
 # executable: liblwext4.so is linked without the standard libraries, but a
@@ -52,7 +68,7 @@ CROSS_DEFINITIONS =                                       \
 	-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
 endif
 
-$(module_out)/src/liblwext4.so: upstream/lwext4/.git
+$(module_out)/src/liblwext4.so: upstream/lwext4/.patched
 	mkdir -p $(module_out) && cd $(module_out) && rm -f CMakeCache.txt && \
 	cmake $(COMMON_DEFINITIONS) $(CROSS_DEFINITIONS) -DCMAKE_C_COMPILER=$(CC) \
 		"-DCMAKE_C_FLAGS=$(gcc-sysroot)" "-DCMAKE_SHARED_LINKER_FLAGS=$(gcc-sysroot)" \
