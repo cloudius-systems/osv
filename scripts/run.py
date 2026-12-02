@@ -262,7 +262,7 @@ def start_osv_qemu(options):
     if int(options.nics) == 0:
          args += ["-nic", "none"]
 
-    if options.hypervisor != 'qemu_microvm':
+    if options.hypervisor != 'qemu_microvm' and not options.no_rng:
         args += ["-device", "virtio-rng-pci%s" % options.virtio_device_suffix]
 
     if options.virtio_balloon:
@@ -272,7 +272,10 @@ def start_osv_qemu(options):
         if options.arch == 'aarch64':
             args += ["-enable-kvm", "-cpu", "host", "-machine", "gic-version=max"]
         else:
-            args += ["-enable-kvm", "-cpu", "host,+x2apic"]
+            cpu = "host,+x2apic"
+            if options.no_rng:
+                cpu += ",-rdrand,-rdseed"
+            args += ["-enable-kvm", "-cpu", cpu]
     elif options.hypervisor == "none" or options.hypervisor == "qemu":
         pass
 
@@ -639,6 +642,9 @@ if __name__ == "__main__":
                         help="specify virtio version: legacy, transitional or modern")
     parser.add_argument("--virtio-balloon", action="store_true",
                         help="attach a virtio-balloon device so the host can inflate/deflate guest memory")
+    parser.add_argument("--no-rng", action="store_true",
+                        help="attach no virtio-rng device and, on x86 with KVM, hide RDRAND and RDSEED "
+                        "from the guest CPU; an aarch64 -cpu host guest keeps the host's RNDR, if any")
     parser.add_argument("--arch", action="store", choices=["x86_64","aarch64"], default=host_arch,
                         help="specify QEMU architecture: x86_64, aarch64")
     parser.add_argument("--virtio-fs-tag", action="store",
