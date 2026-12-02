@@ -58,11 +58,22 @@ scratch_nvme_tests = {
     "tst-blk-inflight.so": "vblk1 100000 32",
 }
 
+# Tests that need a guest with no hardware random number source (run.py
+# --no-rng).  With another hypervisor they get its usual devices, and skip
+# if those include a hardware source.
+no_rng_tests = [
+    "tst-random-seed.so",
+]
+
 class TestRunnerTest(SingleCommandTest):
     def __init__(self, name):
         super(TestRunnerTest, self).__init__(name, '%s /tests/%s' % (linux_ld if cmdargs.linux_ld else '', name))
 
     def run(self):
+        if self.name in no_rng_tests and self.hypervisor == 'qemu':
+            run_command_in_guest(self.command, hypervisor=self.hypervisor,
+                                 run_py_args=self.run_py_args + ['--no-rng']).join()
+            return
         scratch_args = scratch_nvme_tests.get(self.name)
         if scratch_args is None or self.hypervisor != 'qemu':
             super(TestRunnerTest, self).run()
