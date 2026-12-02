@@ -94,7 +94,7 @@ drop_to_el1:
         mov     x0, #3              // CNTHCTL_EL2: EL1PCTEN | EL1PCEN, no other traps
         msr     cnthctl_el2, x0
         msr     cntvoff_el2, xzr    // virtual counter == physical counter
-        mov     x0, #0x33ff         // CPTR_EL2: RES1 bits, no FP, SIMD, SVE traps
+        mov     x0, #0x33ff         // CPTR_EL2: RES1, TZ, TSM: FP, SIMD untrapped; SVE, SME trap
         msr     cptr_el2, x0
         msr     hstr_el2, xzr
         mov     x0, xzr
