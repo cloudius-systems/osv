@@ -36,8 +36,15 @@ struct dentry {
 #if defined(__cplusplus) && !defined(USE_C_INTERFACE)
 
 #include <boost/intrusive_ptr.hpp>
+#include <string>
 
 using dentry_ref = boost::intrusive_ptr<dentry>;
+
+// Returns a copy of dp's d_path.  A rename replaces d_path and frees the old
+// string only after the RCU readers that may still see it are done, so code
+// that holds a reference to dp, but not the vnode lock of the rename that may
+// be replacing its path, must read d_path only through this function.
+std::string dentry_path(struct dentry *dp);
 
 extern "C" {
     void dref(struct dentry* dp);

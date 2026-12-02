@@ -38,9 +38,11 @@
 #include <stdlib.h>
 #include <sys/param.h>
 #include <string>
+#include <memory>
 
 #include <osv/dentry.h>
 #include <osv/vnode.h>
+#include <osv/rcu.hh>
 #include "vfs.h"
 
 #define DENTRY_BUCKETS 32
@@ -310,8 +312,10 @@ dentry_move(struct dentry *dp, struct dentry *parent_dp, const char *name)
     dentry_children_remove(dp);
     // Remove dp with outdated hash info from the hashtable.
     LIST_REMOVE(dp, d_link);
-    // Update dp with the path duplicated above, outside the lock.
-    dp->d_path = new_path;
+    // Update dp with the path duplicated above, outside the lock.  The
+    // release store pairs with dentry_path(), which reads d_path without
+    // these locks.
+    __atomic_store_n(&dp->d_path, new_path, __ATOMIC_RELEASE);
     dp->d_parent = parent_dp;
     // Insert dp updated hash info into the hashtable.
     unsigned index = dentry_hash(dp->d_mount, dp->d_path);
@@ -323,7 +327,18 @@ dentry_move(struct dentry *dp, struct dentry *parent_dp, const char *name)
         drele(old_pdp);
     }
 
-    free(old_path);
+    // dentry_path() may still be copying the old path.
+    osv::rcu_dispose(static_cast<void*>(old_path));
+}
+
+std::string dentry_path(struct dentry *dp)
+{
+    // Allocate outside the RCU read lock, which disables preemption.
+    std::unique_ptr<char[]> buf(new char[PATH_MAX]);
+    WITH_LOCK(osv::rcu_read_lock) {
+        strlcpy(buf.get(), __atomic_load_n(&dp->d_path, __ATOMIC_ACQUIRE), PATH_MAX);
+    }
+    return std::string(buf.get());
 }
 
 void
