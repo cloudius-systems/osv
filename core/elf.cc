@@ -390,6 +390,35 @@ void object::set_base(void* base)
     elf_debug("The base set to: %018p and end: %018p\n", _base, _end);
 }
 
+void object::reserve_address_range(void* hint)
+{
+    set_base(hint);
+    if (!is_pic()) {
+        // A position dependent executable is loaded at the addresses it was
+        // linked for.
+        return;
+    }
+    // Reserve a free range of addresses for the segments, with room to
+    // align the first one (up to its p_align, e.g. 2 MB, more than the
+    // segments need: unmapped addresses, not memory), and map the segments
+    // over the reservation.
+    // unload_segments() frees the whole range, for a later object to reuse.
+    // (Segments are mapped with mmap_fixed, which replaces whatever is
+    // already mapped there, so they must only be mapped in a reserved range.)
+    const Elf64_Phdr* first = nullptr;
+    for (auto& p : _phdrs) {
+        if (p.p_type == PT_LOAD && (!first || p.p_vaddr < first->p_vaddr)) {
+            first = &p;
+        }
+    }
+    auto start = align_down(reinterpret_cast<uintptr_t>(_base) + first->p_vaddr, mmu::page_size);
+    auto end = align_up(reinterpret_cast<uintptr_t>(_end), mmu::page_size);
+    size_t size = end - start + std::max<size_t>(first->p_align, mmu::page_size);
+    _reserved_start = mmu::map_anon(hint, size, 0, 0);
+    _reserved_size = size;
+    set_base(_reserved_start);
+}
+
 void* object::base() const
 {
     return _base;
@@ -574,6 +603,12 @@ void file::unload_segment(const Elf64_Phdr& phdr)
 
 void object::unload_segments()
 {
+    if (_reserved_size) {
+        // The segments and what is left of the reservation around them
+        // cover the reserved range, so free all of it at once.
+        mmu::munmap(_reserved_start, _reserved_size);
+        return;
+    }
     for (unsigned i = 0; i < _ehdr.e_phnum; ++i) {
         auto &phdr = _phdrs[i];
         switch (phdr.p_type) {
@@ -1377,7 +1412,7 @@ void create_main_program()
 }
 
 program::program(void* addr)
-    : _next_alloc(addr)
+    : _load_hint(addr)
 {
 #ifdef __x86_64__
     void *program_base = (void*)(ELF_IMAGE_START + OSV_KERNEL_VM_SHIFT);
@@ -1567,7 +1602,7 @@ program::load_object(std::string name, std::vector<std::string> extra_path,
         trace_elf_load(name.c_str());
         auto ef = std::shared_ptr<object>(new file(*this, f, name),
                 [=](object *obj) { remove_object(obj); });
-        ef->set_base(_next_alloc);
+        ef->reserve_address_range(_load_hint);
         ef->set_visibility(ThreadOnly);
         ef->set_dlopen_ed(dlopen);
         // We need to push the object at the end of the list (so that the main
@@ -1584,8 +1619,6 @@ program::load_object(std::string name, std::vector<std::string> extra_path,
         osv::rcu_dispose(old_modules);
         ef->load_segments();
         ef->process_headers();
-        if (ef->is_pic())
-            _next_alloc = ef->end();
         add_debugger_obj(ef.get());
         loaded_objects.push_back(ef);
         // Do not try to load any dependant libraries for static executable, they don't apply here.
