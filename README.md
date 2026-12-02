@@ -294,6 +294,14 @@ By default, the OSv kernel gets built for the native host architecture (x86_64 o
 ```bash
 ./scripts/build arch=aarch64
 ```
+With the default drivers profile, every aarch64 build, native or cross, compiles ACPICA from the
+`external/aarch64/acpica` submodule, because the UEFI firmware of machines such as AWS Graviton describes the
+hardware in ACPI.  A fresh `git submodule update --init --recursive` fetches it.  A checkout whose submodules were
+set up before it was added, or a script that fetches submodules by name, must fetch it once, or the build stops with
+a message saying so:
+```bash
+git submodule update --init external/aarch64/acpica
+```
 At this point cross-compiling the **aarch64** version of OSv is only supported
 on Fedora, Ubuntu, and CentOS 7, and relevant aarch64 gcc and libraries' binaries can be downloaded using
 the `./scripts/download_aarch64_packages.py` script. OSv can also be built natively on Ubuntu on ARM hardware
