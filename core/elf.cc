@@ -573,7 +573,11 @@ void file::load_segment(const Elf64_Phdr& phdr)
         assert(perm & mmu::perm_write);
         memset(_base + vstart + filesz_unaligned, 0, filesz - filesz_unaligned);
         if (memsz != filesz) {
-            mmu::map_anon(_base + vstart + filesz, memsz - filesz, flag, perm);
+            // The anonymous tail of .bss is not populated under fork: a page
+            // never written faults in as a zero page, in a child as here,
+            // without I/O.  Populating it would allocate all of a large .bss.
+            auto tail_flag = mmu::mmap_fixed | (mlocked() ? mmu::mmap_populate : 0);
+            mmu::map_anon(_base + vstart + filesz, memsz - filesz, tail_flag, perm);
         }
     }
     elf_debug("Loaded and mapped PT_LOAD segment at: %018p of size: 0x%x\n", _base + vstart, filesz);
