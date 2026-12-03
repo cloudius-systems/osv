@@ -442,6 +442,33 @@ void object::set_base(void* base)
     elf_debug("The base set to: %018p and end: %018p\n", _base, _end);
 }
 
+void object::reserve_address_range(void* hint)
+{
+    set_base(hint);
+    if (!is_pic()) {
+        // A position dependent executable is loaded at the addresses it was
+        // linked for.
+        return;
+    }
+    // Reserve a free range of addresses for the segments, with room to
+    // align the first one, and map the segments over the reservation.
+    // unload_segments() frees the whole range, for a later object to reuse.
+    // (Segments are mapped with mmap_fixed, which replaces whatever is
+    // already mapped there, so they must only be mapped in a reserved range.)
+    const Elf64_Phdr* first = nullptr;
+    for (auto& p : _phdrs) {
+        if (p.p_type == PT_LOAD && (!first || p.p_vaddr < first->p_vaddr)) {
+            first = &p;
+        }
+    }
+    auto start = align_down(reinterpret_cast<uintptr_t>(_base) + first->p_vaddr, mmu::page_size);
+    auto end = align_up(reinterpret_cast<uintptr_t>(_end), mmu::page_size);
+    size_t size = end - start + std::max<size_t>(first->p_align, mmu::page_size);
+    _reserved_start = mmu::map_anon(hint, size, 0, 0);
+    _reserved_size = size;
+    set_base(_reserved_start);
+}
+
 void* object::base() const
 {
     return _base;
@@ -697,6 +724,12 @@ void file::unload_segment(const Elf64_Phdr& phdr)
 
 void object::unload_segments()
 {
+    if (_reserved_size) {
+        // The segments and what is left of the reservation around them
+        // cover the reserved range, so free all of it at once.
+        mmu::munmap(_reserved_start, _reserved_size);
+        return;
+    }
     for (unsigned i = 0; i < _ehdr.e_phnum; ++i) {
         auto &phdr = _phdrs[i];
         switch (phdr.p_type) {
@@ -1711,8 +1744,7 @@ program::load_object(std::string name, std::vector<std::string> extra_path,
             // copies the hold too (inherit_as_objects runs after the clone).
             hold_in_as(as, ef);
         }
-        void *at = ef->is_pic() ? alloc_range(ef.get()) : nullptr;
-        ef->set_base(at ? at : _next_alloc);
+        claim_range(ef.get(), _next_alloc);
 #else
         ef->set_base(_next_alloc);
 #endif
@@ -1733,8 +1765,6 @@ program::load_object(std::string name, std::vector<std::string> extra_path,
         ef->load_segments();
         ef->process_headers();
 #if CONF_fork
-        if (ef->is_pic() && !at)
-            _next_alloc = ef->end();
         if (!ef->owner_as())
             add_debugger_obj(ef.get());   // gdb reads AS0
 #else
@@ -1939,26 +1969,71 @@ static std::pair<char*, char*> load_range(object *ef)
             reinterpret_cast<char*>(align_up(base + hi, mmu::page_size))};
 }
 
-// A range an unloaded owned object left, first fit, or null.  Sets ef's base.
-// Ranges are not merged.  No two listed objects share a range: an owned
-// object's range is freed only once every address space mapping it is gone.
-void *program::alloc_range(object *ef)
+std::vector<std::pair<uintptr_t, uintptr_t>> program::s_claims;
+mutex program::s_claims_mutex;
+unsigned program::s_live_children;
+std::vector<std::pair<uintptr_t, uintptr_t>> program::s_claims_held;
+
+// Place @ef in the first free range at or above @hint, both in the current
+// address space (whose mappings its reservation avoids) and among the claims
+// of every other one.  A reservation that overlaps a claim made in another
+// address space is dropped, and the search goes on from that claim's end, so
+// the loop ends.  A position dependent object reserves nothing.
+void program::claim_range(object *ef, void *hint)
 {
-    SCOPE_LOCK(_free_ranges_mutex);
-    for (auto it = _free_ranges.begin(); it != _free_ranges.end(); ++it) {
-        char *start = it->first;
-        ef->set_base(start);
-        auto r = load_range(ef);
-        if (r.first >= it->first && r.second <= it->second) {
-            if (r.second == it->second) {
-                _free_ranges.erase(it);
-            } else {
-                it->first = r.second;
-            }
-            return start;
+    fork_arena::kernel_heap_scope kh;
+    SCOPE_LOCK(s_claims_mutex);
+    for (;;) {
+        // NB: load_object() cannot unwind an object that is not yet in the
+        // module list, so running out of addresses is fatal here.
+        try {
+            ef->reserve_address_range(hint);
+        } catch (error&) {
+            abort("No free address range to load %s\n", ef->pathname().c_str());
         }
+        if (!ef->_reserved_size) {
+            return;
+        }
+        auto start = reinterpret_cast<uintptr_t>(ef->_reserved_start);
+        auto end = start + ef->_reserved_size;
+        if (start < reinterpret_cast<uintptr_t>(hint)) {
+            // A hint at or past the end of the mmap area makes find_hole()
+            // start over below it: there is no room above the claims.
+            abort("No free address range to load %s\n", ef->pathname().c_str());
+        }
+        auto taken = std::find_if(s_claims.begin(), s_claims.end(),
+                [&](const std::pair<uintptr_t, uintptr_t> &c) {
+                    return c.first < end && start < c.second;
+                });
+        if (taken == s_claims.end()) {
+            s_claims.emplace_back(start, end);
+            return;
+        }
+        mmu::munmap(ef->_reserved_start, ef->_reserved_size);
+        ef->_reserved_size = 0;   // if the next reservation throws, nothing is reserved
+        hint = reinterpret_cast<void*>(taken->second);
     }
-    return nullptr;
+}
+
+// Let later loads use @ef's range.  NB: the caller makes sure no address
+// space that might find an object there still maps @ef.
+void program::release_claim(object *ef)
+{
+    if (!ef->_reserved_size) {
+        return;
+    }
+    auto start = reinterpret_cast<uintptr_t>(ef->_reserved_start);
+    std::pair<uintptr_t, uintptr_t> claim{start, start + ef->_reserved_size};
+    SCOPE_LOCK(s_claims_mutex);
+    auto it = std::find(s_claims.begin(), s_claims.end(), claim);
+    assert(it != s_claims.end());
+    s_claims.erase(it);
+}
+
+void program::note_fork()
+{
+    SCOPE_LOCK(s_claims_mutex);
+    s_live_children++;
 }
 
 std::shared_ptr<object> program::find_loaded(const std::string &name)
@@ -2011,6 +2086,18 @@ void program::inherit_as_objects(mmu::address_space *parent, mmu::address_space 
 void program::release_as_objects(mmu::address_space *as)
 {
     fork_arena::kernel_heap_scope kh;
+    WITH_LOCK(s_claims_mutex) {
+        // Once no child is left, no address space maps an unloaded AS0 object.
+        assert(s_live_children);
+        if (--s_live_children == 0) {
+            for (auto &c : s_claims_held) {
+                auto it = std::find(s_claims.begin(), s_claims.end(), c);
+                assert(it != s_claims.end());
+                s_claims.erase(it);
+            }
+            s_claims_held.clear();
+        }
+    }
     std::vector<std::shared_ptr<object>> v;
     WITH_LOCK(as_objects_mutex) {
         auto it = as_objects.find(as);
@@ -2344,18 +2431,29 @@ void program::module_delete_enable()
             // Its mappings went with its address spaces.  Its destructors
             // never run; forget them, then let a later load use the range.
             auto r = load_range(ef);
-            bool pic = ef->is_pic();
             cxa_forget_range(r.first, r.second);
+            release_claim(ef);
             delete ef;
-            if (pic) {
-                WITH_LOCK(_free_ranges_mutex) {
-                    _free_ranges.push_back(r);
-                }
-            }
             continue;
         }
 #endif
         ef->unload_segments();
+#if CONF_fork
+        // fork() counts a child before it clones.  A fork of AS0 clones under
+        // the vma lock the unmap above took, and any other fork is made by a
+        // child that is counted, so no child that maps this object is missed.
+        bool held = false;
+        WITH_LOCK(s_claims_mutex) {
+            if (s_live_children && ef->_reserved_size) {
+                auto start = reinterpret_cast<uintptr_t>(ef->_reserved_start);
+                s_claims_held.emplace_back(start, start + ef->_reserved_size);
+                held = true;
+            }
+        }
+        if (!held) {
+            release_claim(ef);
+        }
+#endif
         delete ef;
     }
 }

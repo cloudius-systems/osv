@@ -367,6 +367,10 @@ public:
     void unload_needed();
     void relocate();
     void set_base(void* base);
+    // Set the base of a position independent object to a free range of
+    // addresses, at or above hint, which this object reserves until
+    // unload_segments().
+    void reserve_address_range(void* hint);
     void set_dynamic_table(Elf64_Dyn* dynamic_table);
     void* base() const;
     void* end() const;
@@ -473,6 +477,9 @@ protected:
     std::vector<Elf64_Phdr> _phdrs;
     void* _base;
     void* _end;
+    // The range reserved by reserve_address_range(), if any.
+    void* _reserved_start = nullptr;
+    size_t _reserved_size = 0;
     void* _tls_segment;
     ulong _tls_init_size, _tls_uninit_size, _tls_alignment;
     bool _static_tls;
@@ -727,11 +734,28 @@ private:
 #if CONF_fork
     // The object at @name visible in the current address space, or null.
     std::shared_ptr<object> find_loaded(const std::string &name);
-    // Address ranges of unloaded child-owned objects, reused by later loads.
-    std::vector<std::pair<char*, char*>> _free_ranges;
-    mutex _free_ranges_mutex;
-    void *alloc_range(object *ef);
+    // Reserve @ef's range at or above @hint (reserve_address_range) where no
+    // other live object of any address space has one, and record it.
+    static void claim_range(object *ef, void *hint);
+    static void release_claim(object *ef);
+    // The reserved ranges of all live position independent objects, whichever
+    // address space loaded them.  A reservation sees only the mappings of the
+    // address space it is made in, and two objects in different address
+    // spaces must still not share a range (see object::visible_here()).
+    static std::vector<std::pair<uintptr_t, uintptr_t>> s_claims;
+    static mutex s_claims_mutex;
+    // Child address spaces forked and not yet retired (note_fork(),
+    // release_as_objects()).  While there is one, the claims of unloaded AS0
+    // objects wait in s_claims_held: a child may still map such an object,
+    // and would list an AS0 object loaded there over the old contents.
+    // shortcut: held against every live child, also one forked after the
+    // unload; track the fork generation per child if a forking server must
+    // reuse AS0 ranges.
+    static unsigned s_live_children;
+    static std::vector<std::pair<uintptr_t, uintptr_t>> s_claims_held;
 public:
+    // Called by fork() before it clones the address space.
+    static void note_fork();
     // An object a fork child loaded, or the object it got from get_library(),
     // is owned by its address space: the address space keeps it loaded until
     // it retires.  hold_in_as() records that; release_as_objects() drops them

@@ -569,6 +569,7 @@ pid_t fork(void)
         return -1;
     }
     pid_t cpid = child->id();
+    elf::program::note_fork();
     // The new address space starts with one reference for the fork
     // bookkeeping, dropped by the cleanup below, and its first use is the
     // child thread's.
