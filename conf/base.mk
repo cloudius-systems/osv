@@ -14,3 +14,7 @@ conf_lazy_stack=0
 conf_lazy_stack_invariant=0
 
 conf_sched_wake_pull=0
+
+# IPv6 (the FreeBSD netinet6 stack).  Off by default: its neighbor discovery
+# code is not yet thread safe (see documentation/ipv6.md).
+conf_networking_ipv6=0
