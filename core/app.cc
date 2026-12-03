@@ -17,6 +17,7 @@
 #include <libgen.h>
 #include <errno.h>
 #include <algorithm>
+#include <bitset>
 #include <boost/range/algorithm/transform.hpp>
 #include <osv/wait_record.hh>
 #include "libc/pthread.hh"
@@ -170,6 +171,22 @@ application::application(const std::string& command,
     , _post_main(post_main)
 {
     try {
+        load(new_program, env, main_function_name);
+    } catch (...) {
+#if CONF_core_namespaces
+        // The destructor does not run when the constructor throws, so give
+        // the namespace back here.
+        release_namespace();
+#endif
+        throw;
+    }
+}
+
+void application::load(bool new_program,
+                       const std::unordered_map<std::string, std::string> *env,
+                       const std::string& main_function_name)
+{
+    try {
         elf::program *current_program;
 
         if (new_program) {
@@ -219,7 +236,7 @@ application::application(const std::string& command,
     }
 
     if (!_lib) {
-        throw launch_error("Failed to load object: " + command);
+        throw launch_error("Failed to load object: " + _command);
     }
 
     if (_lib->is_statically_linked_executable() || _lib->is_linux_dl()) {
@@ -260,6 +277,9 @@ application::~application()
 {
     assert(_runtime.use_count() == 1 || !_runtime);
     trace_app_destroy(this);
+#if CONF_core_namespaces
+    release_namespace();
+#endif
 }
 
 TRACEPOINT(trace_app_join, "app=%p", application*);
@@ -537,29 +557,73 @@ pid_t application::get_main_thread_id() {
 }
 
 #if CONF_core_namespaces
-// For simplicity, we will not reuse bits in the bitmap, since no destructor is
-// assigned to the program. In that case, a simple counter would do. But coding
-// this way is easy, and make this future extension simple.
-constexpr int max_namespaces = 32;
-std::bitset<max_namespaces> namespaces(1);
+// The program of namespace i places its objects from its base,
+// program_base + (i + 1) * 8 GB.  The bases stay below 0x200000000000, where
+// unhinted mmap() places mappings, which leaves room for 2047 namespaces.
+// Namespace 0 is never used, so 2046 programs can be loaded at once.  A
+// namespace is free again once its program is destroyed, which happens when
+// its application is gone and every object loaded in it has been unloaded.
+// Until then the program is kept on the retired list.
+constexpr uintptr_t namespace_size = uintptr_t(1) << 33;
+constexpr int max_namespaces =
+    (0x200000000000ul - elf::program_base) / namespace_size - 1;
+static mutex namespaces_lock;
+static std::bitset<max_namespaces> namespaces(1);
+static std::vector<std::pair<int, std::unique_ptr<elf::program>>> retired_programs;
+
+// Destroy the retired programs that are idle and free their namespaces.
+// Called with namespaces_lock held.
+static void reclaim_programs()
+{
+    for (auto it = retired_programs.begin(); it != retired_programs.end();) {
+        if (it->second->idle()) {
+            it->second.reset();
+            namespaces.reset(it->first);
+            it = retired_programs.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+// Drop what holds the objects loaded in this application's namespace, then
+// retire its program.  Does nothing if the application has no namespace.
+void application::release_namespace()
+{
+    if (!_program) {
+        return;
+    }
+    _termination_request_callbacks.clear();
+    _program->discard_delayed_init();
+    _lib.reset();
+    _libenviron.reset();
+    SCOPE_LOCK(namespaces_lock);
+    retired_programs.emplace_back(_namespace, std::move(_program));
+    reclaim_programs();
+}
 
 void application::new_program()
 {
-    for (unsigned long i = 0; i < max_namespaces; ++i) {
+    SCOPE_LOCK(namespaces_lock);
+    reclaim_programs();
+    for (int i = 0; i < max_namespaces; ++i) {
         if (!namespaces.test(i)) {
-            namespaces.set(i);
             // This currently limits the size of the executable and shared
             // libraries in each "program" to 1<<33 bytes, i.e., 8 GB.
             // This should hopefully be more than enough; It is not a
             // limit on the amount of memory this program can allocate -
             // just a limit on the code size.
-            void *addr =
-	        reinterpret_cast<void *>(elf::program_base) + ((i + 1) << 33);
-           _program.reset(new elf::program(addr));
-           return;
+            void *addr = reinterpret_cast<void *>(elf::program_base +
+                                                  (i + 1) * namespace_size);
+            _program.reset(new elf::program(addr));
+            namespaces.set(i);
+            _namespace = i;
+            return;
         }
     }
-    abort("application::new_program() out of namespaces.\n");
+    throw launch_error("out of namespaces: " +
+                       std::to_string(max_namespaces - 1) +
+                       " programs are still loaded");
 }
 #endif
 
