@@ -35,6 +35,7 @@
 #include "arch.hh"
 #include "arch-elf.hh"
 #include "cpuid.hh"
+#include "libc/pthread.hh"
 
 #if CONF_elf_debug
 #define elf_debug(format,...) kprintf("ELF [tid:%d, mod:%d, %s]: " format, sched::thread::current()->id(), _module_index, _pathname.c_str(), ##__VA_ARGS__)
@@ -1636,6 +1637,8 @@ void program::remove_object(object *ef)
     // are completed before we delete the module
     osv::rcu_flush();
 
+    // Its handlers would outlive its code, and a later object may take its range.
+    pthread_private::forget_atfork(ef->base(), ef->end());
     del_debugger_obj(ef);
     // Note that if we race with get_library() of the same library, we may
     // find in _files a new copy of the same library, and mustn't remove it.
