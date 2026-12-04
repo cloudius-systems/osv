@@ -138,7 +138,7 @@ static void ext_bcache_unlock()
 #define META_BLOCK_DEV_CACHE_SIZE 32
 
 static int
-ext_mount(struct mount *mp, const char *dev, int flags, const void *data)
+ext_mount_dev(struct mount *mp, const char *dev, int flags, const void *data)
 {
     struct device *device;
 
@@ -217,6 +217,33 @@ ext_mount(struct mount *mp, const char *dev, int flags, const void *data)
     return r;
 }
 
+// The state of a mounted ext filesystem (ext_fs, ext_blockdev and
+// ext_block_cache) is global, so only one ext filesystem can be mounted at
+// a time. Mounting a second one would overwrite the first one's state, and
+// unmounting it would then tear down the state the first one still uses.
+// ext_mounted is guarded by ext_mount_mutex, because sys_mount() and
+// sys_umount2() call us under different locks. (A mutex rather than a
+// std::atomic: on aarch64, GCC compiles an atomic exchange to a call to a
+// libgcc helper, which libext.so, linked with -nodefaultlibs, can't find.)
+static mutex_t ext_mount_mutex;
+static bool ext_mounted = false;
+
+static int
+ext_mount(struct mount *mp, const char *dev, int flags, const void *data)
+{
+    mutex_lock(&ext_mount_mutex);
+    int r;
+    if (ext_mounted) {
+        kprintf("[ext4] Only one ext filesystem can be mounted at a time\n");
+        r = EBUSY;
+    } else {
+        r = ext_mount_dev(mp, dev, flags, data);
+        ext_mounted = (r == 0);
+    }
+    mutex_unlock(&ext_mount_mutex);
+    return r;
+}
+
 extern void ext_delete_outstanding_inodes(struct ext4_fs *fs);
 
 static int
@@ -236,6 +263,14 @@ ext_unmount(struct mount *mp, int flags)
         release_mp_dentries(mp);
     }
     kprintf("[ext4] Unmounted ext filesystem!\n");
+    // If the unmount fails, sys_umount2() keeps the mount, so keep refusing
+    // other ext mounts: a later unmount of this one would tear down the
+    // state that a new mount had set up.
+    if (r == 0) {
+        mutex_lock(&ext_mount_mutex);
+        ext_mounted = false;
+        mutex_unlock(&ext_mount_mutex);
+    }
     return r;
 }
 

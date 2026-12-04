@@ -52,11 +52,15 @@ CROSS_DEFINITIONS =                                       \
 	-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
 endif
 
+# lwext4's CMakeLists.txt asks for cmake_minimum_required(VERSION 3.4), and
+# CMake 4 refuses to configure projects that claim compatibility with
+# anything older than 3.5. CMAKE_POLICY_VERSION_MINIMUM lets it configure
+# anyway; older CMake versions at most warn that the variable is unused.
 $(module_out)/src/liblwext4.so: upstream/lwext4/.git
 	mkdir -p $(module_out) && cd $(module_out) && rm -f CMakeCache.txt && \
 	cmake $(COMMON_DEFINITIONS) $(CROSS_DEFINITIONS) -DCMAKE_C_COMPILER=$(CC) \
 		"-DCMAKE_C_FLAGS=$(gcc-sysroot)" "-DCMAKE_SHARED_LINKER_FLAGS=$(gcc-sysroot)" \
-		-DLIB_ONLY=TRUE -DLWEXT4_BUILD_SHARED_LIB=ON $(module-dir)/upstream/lwext4 && make
+		-DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DLIB_ONLY=TRUE -DLWEXT4_BUILD_SHARED_LIB=ON $(module-dir)/upstream/lwext4 && make
 
 clean:
 	cd $(module-dir) && rm -rf upstream
