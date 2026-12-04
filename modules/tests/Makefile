@@ -307,6 +307,7 @@ tests += misc-tcp-syncache-flood.so
 tests += tst-umount-vget.so
 tests += tst-signalfd.so
 tests += tst-fstat-special.so
+tests += lib-fork-atfork.so
 tests += tst-locale-builtin.so
 tests += tst-locale-ctype.so
 tests += misc-ctype-dump.so
