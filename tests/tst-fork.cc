@@ -11,6 +11,7 @@
  * exercises those; it does NOT assert memory isolation (which OSv cannot give).
  */
 
+#include <dlfcn.h>
 #include <unistd.h>
 #include <sys/wait.h>
 #include <sys/types.h>
@@ -97,6 +98,40 @@ static void test_no_children()
           "waitpid with no children returns -1/ECHILD");
 }
 
+// 5. A library's fork handlers go with the library.  It registers a prepare
+// handler when it is loaded.  After dlclose() and a second dlopen(), which
+// may place it at the same addresses, fork() calls the handler once.
+static void test_atfork_unload()
+{
+    const char *lib = "/tests/lib-fork-atfork.so";
+    void *h = dlopen(lib, RTLD_NOW);
+    CHECK(h, "dlopen() of a library that registers a fork handler");
+    if (!h) {
+        return;
+    }
+    void *first = dlsym(h, "fork_atfork_prepare_calls");
+    dlclose(h);
+    h = dlopen(lib, RTLD_NOW);
+    CHECK(h, "second dlopen() of the library");
+    if (!h) {
+        return;
+    }
+    auto calls = static_cast<int*>(dlsym(h, "fork_atfork_prepare_calls"));
+    // Only a reload at the same addresses lets a leftover handler run the
+    // new copy's code; otherwise a leftover one would call unmapped memory.
+    printf("INFO: the library loaded %s\n",
+           calls == first ? "where its first copy was" : "elsewhere");
+    pid_t pid = fork();
+    if (pid == 0) {
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    CHECK(calls && *calls == 1,
+          "fork() runs the prepare handler of the loaded library once");
+    dlclose(h);
+}
+
 int main()
 {
     printf("=== tst-fork ===\n");
@@ -119,6 +154,7 @@ int main()
     test_fork_exec();
     test_vfork();
     test_no_children();
+    test_atfork_unload();
     printf("=== tst-fork done: %d failures ===\n", failures);
     return failures == 0 ? 0 : 1;
 }
