@@ -308,6 +308,7 @@ struct atfork_entry {
     void (*prepare)(void);
     void (*parent)(void);
     void (*child)(void);
+    void *dso;          // the registering object's __dso_handle
 };
 mutex atfork_lock;
 std::vector<atfork_entry> atfork_handlers;
@@ -350,8 +351,26 @@ extern "C" int register_atfork(void (*prepare)(void), void (*parent)(void),
                                 void (*child)(void), void *__dso_handle)
 {
     SCOPE_LOCK(atfork_lock);
-    atfork_handlers.push_back({prepare, parent, child});
+    atfork_handlers.push_back({prepare, parent, child, __dso_handle});
     return 0;
+}
+
+namespace pthread_private {
+
+// Drop the handlers that the object occupying [start, end) registered, as
+// glibc's dlclose() does through __unregister_atfork(): their code goes away
+// with the object, and a later object can be loaded at the same addresses.
+// A shared object or PIE passes its own __dso_handle, which lies in its data,
+// so in that range; a position-dependent executable passes null, and its range
+// starts at 0.
+void forget_atfork(const void *start, const void *end)
+{
+    SCOPE_LOCK(atfork_lock);
+    atfork_handlers.erase(std::remove_if(atfork_handlers.begin(), atfork_handlers.end(),
+            [&](const atfork_entry &h) { return h.dso >= start && h.dso < end; }),
+        atfork_handlers.end());
+}
+
 }
 
 extern "C" {
