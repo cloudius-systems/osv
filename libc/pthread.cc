@@ -304,6 +304,7 @@ struct atfork_entry {
     void (*prepare)(void);
     void (*parent)(void);
     void (*child)(void);
+    void *dso;          // the registering object's __dso_handle
 };
 mutex atfork_lock;
 std::vector<atfork_entry> atfork_handlers;
@@ -342,19 +343,48 @@ extern "C" int register_atfork(void (*prepare)(void), void (*parent)(void),
                                 void (*child)(void), void *__dso_handle)
 {
     SCOPE_LOCK(atfork_lock);
-    atfork_handlers.push_back({prepare, parent, child});
+    atfork_handlers.push_back({prepare, parent, child, __dso_handle});
     return 0;
 }
 
 // A program linked against OSv's libc calls this; a glibc-linked one calls
-// __register_atfork() through glibc's own copy of pthread_atfork().
+// __register_atfork() through glibc's own copy of pthread_atfork().  There is
+// no __dso_handle here, so the entry is tied to the object that holds one of
+// its handlers, and forget_atfork() drops it when any of its handlers' objects
+// is unloaded.
 int pthread_atfork(void (*prepare)(void), void (*parent)(void),
                    void (*child)(void))
 {
-    if (!prepare && !parent && !child) {
+    void (*any)(void) = prepare ? prepare : parent ? parent : child;
+    if (!any) {
         return 0;
     }
-    return register_atfork(prepare, parent, child, nullptr);
+    return register_atfork(prepare, parent, child, reinterpret_cast<void*>(any));
+}
+
+namespace pthread_private {
+
+// Drop the handlers that the object occupying [start, end) registered, as
+// glibc's dlclose() does through __unregister_atfork(): their code goes away
+// with the object, and a later object can be loaded at the same addresses.
+// A shared object or PIE passes its own __dso_handle, which lies in its data,
+// so in that range; a position-dependent executable passes null, and its range
+// starts at 0.  An entry is dropped too if any of its handlers lies in the
+// range, since a handler need not be in the object that registered it.
+void forget_atfork(const void *start, const void *end)
+{
+    auto in = [&](const void *p) { return p && p >= start && p < end; };
+    SCOPE_LOCK(atfork_lock);
+    atfork_handlers.erase(std::remove_if(atfork_handlers.begin(), atfork_handlers.end(),
+            [&](const atfork_entry &h) {
+                return (h.dso >= start && h.dso < end) ||
+                       in(reinterpret_cast<const void*>(h.prepare)) ||
+                       in(reinterpret_cast<const void*>(h.parent)) ||
+                       in(reinterpret_cast<const void*>(h.child));
+            }),
+        atfork_handlers.end());
+}
+
 }
 
 extern "C" {
