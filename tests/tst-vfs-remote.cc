@@ -13,7 +13,10 @@
 //     The fixture plays an external client that renames the new object away
 //     and creates a different one under the same name as soon as the create
 //     lands. The descriptor must keep the object that was created, carry the
-//     hook's open context in f_data, and not be opened a second time.
+//     hook's open context in f_data, and not be opened a second time. An
+//     inotify watch on the directory sees IN_CREATE for a created file, and
+//     none for a file that another client created after the lookup and that
+//     vop_create_open only opens.
 // (t) O_TRUNC is applied by the authorized open, not before it: an open the
 //     filesystem refuses leaves the size unchanged.
 // (l) A filesystem without the hook keeps the legacy create, truncate and
@@ -29,6 +32,7 @@
 // After each case the fixture checks that no vnode reference, root dentry
 // reference or directory lock is left behind.
 
+#include <sys/inotify.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <errno.h>
@@ -76,6 +80,7 @@ static bool race, hold, deny_open;
 static std::string hold_path;
 static int holder_fd = -1;
 static int create_err;
+static const char *hide_once;   // the next lookup of this name misses
 static int n_create_open, n_open, n_close_ctx;
 static uint64_t created_ino;
 static open_ctx *last_ctx;
@@ -92,6 +97,7 @@ static void reset()
     race = hold = deny_open = false;
     holder_fd = -1;
     create_err = 0;
+    hide_once = nullptr;
     n_create_open = n_open = n_close_ctx = 0;
     created_ino = 0;
     last_ctx = nullptr;
@@ -132,6 +138,15 @@ static int after_create(struct vnode *dvp, char *name, mode_t mode,
     return 0;
 }
 
+static int hook_lookup(struct vnode *dvp, char *name, struct vnode **vpp)
+{
+    if (hide_once && !strcmp(name, hide_once)) {
+        hide_once = nullptr;
+        return ENOENT;
+    }
+    return ram->vop_lookup(dvp, name, vpp);
+}
+
 // Legacy entry point of the hook filesystem: same server-side behaviour.
 static int racing_create(struct vnode *dvp, char *name, mode_t mode)
 {
@@ -143,7 +158,8 @@ static int racing_create(struct vnode *dvp, char *name, mode_t mode)
 }
 
 static int fix_create_open(struct vnode *dvp, const char *name, int flags,
-                           mode_t mode, struct vnode **vpp, void **datap)
+                           mode_t mode, struct vnode **vpp, void **datap,
+                           int *createdp)
 {
     ++n_create_open;
     if (create_err) {
@@ -151,15 +167,30 @@ static int fix_create_open(struct vnode *dvp, const char *name, int flags,
     }
     char n[NAME_MAX + 1];
     strlcpy(n, name, sizeof(n));
-    int error = ram->vop_create(dvp, n, mode);
+    struct vnode *vp;
+    int created = 1;
+    int error = ram->vop_lookup(dvp, n, &vp);
     if (!error) {
-        error = after_create(dvp, n, mode, vpp);
-    }
-    if (error) {
-        return error;
+        // As the description of vop_create_open asks: without O_EXCL an
+        // existing file is opened instead.
+        if (flags & O_EXCL) {
+            vput(vp);
+            return EEXIST;
+        }
+        *vpp = vp;
+        created = 0;
+    } else {
+        error = ram->vop_create(dvp, n, mode);
+        if (!error) {
+            error = after_create(dvp, n, mode, vpp);
+        }
+        if (error) {
+            return error;
+        }
     }
     last_ctx = new open_ctx;
     *datap = last_ctx;
+    *createdp = created;
     return 0;
 }
 
@@ -227,6 +258,7 @@ static bool mount_fixture(const std::string& dir, bool hook)
     if (hook) {
         vn->vop_create = racing_create;
         vn->vop_create_open = fix_create_open;
+        vn->vop_lookup = hook_lookup;
     }
     *ops = *mp->m_op;
     ops->vfs_vnops = vn;     // every vnode vget() makes from now on
@@ -440,6 +472,55 @@ static void test_create_open(const std::string& dir)
                            O_CREAT | O_EXCL | O_RDWR, 0644), EEXIST) &&
            n_create_open == 0, "(c) O_EXCL on existing file is EEXIST");
     check_no_leak("(c) existing file");
+
+    // A watcher on the directory sees the create, and nothing for a file
+    // that already existed. sys_open() finds an existing file before it
+    // gets to vop_create_open, so the other cases stand in for another
+    // client that created the name after the lookup: the lookup misses it
+    // once, and vop_create_open opens the existing file, or refuses it with
+    // O_EXCL. inotify queues the event before open() returns.
+    reset();
+    int in = inotify_init1(IN_NONBLOCK);
+    int wd = in >= 0 ? inotify_add_watch(in, dir.c_str(), IN_CREATE) : -1;
+    report(wd >= 0, "(c) inotify watch on the mount");
+    fd = open((dir + "/watched").c_str(), O_CREAT | O_RDWR, 0644);
+    char buf[512] = {};
+    ssize_t n = in >= 0 ? read(in, buf, sizeof(buf)) : -1;
+    auto *ev = reinterpret_cast<struct inotify_event *>(buf);
+    report(fd >= 0 && n >= (ssize_t)sizeof(*ev) && ev->wd == wd &&
+           (ev->mask & IN_CREATE) && ev->len && !strcmp(ev->name, "watched"),
+           "(c) created file reports IN_CREATE (read " +
+           std::to_string(n) + ")");
+    if (fd >= 0) {
+        close(fd);
+    }
+    reset();
+    hide_once = "watched";
+    fd = open((dir + "/watched").c_str(), O_CREAT | O_RDWR, 0644);
+    n = in >= 0 ? read(in, buf, sizeof(buf)) : -1;
+    int err = errno;
+    report(fd >= 0 && n_create_open == 1 && n < 0 && err == EAGAIN,
+           "(c) file opened by vop_create_open, not created, reports nothing"
+           " (read " + std::to_string(n) + ")");
+    if (fd >= 0) {
+        close(fd);
+    }
+    reset();
+    hide_once = "watched";
+    fd = open((dir + "/watched").c_str(), O_CREAT | O_EXCL | O_RDWR, 0644);
+    err = errno;
+    n = in >= 0 ? read(in, buf, sizeof(buf)) : -1;
+    int rerr = errno;
+    report(fd < 0 && err == EEXIST && n_create_open == 1 && n < 0 &&
+           rerr == EAGAIN,
+           "(c) O_EXCL refused by vop_create_open is EEXIST, reports nothing");
+    if (fd >= 0) {
+        close(fd);
+    }
+    if (in >= 0) {
+        close(in);
+    }
+    check_no_leak("(c) inotify");
 }
 
 static void test_deferred_trunc(const std::string& dir)
