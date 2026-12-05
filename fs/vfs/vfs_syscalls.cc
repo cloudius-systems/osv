@@ -121,18 +121,26 @@ create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
 	    struct file **fpp)
 {
 	struct vnode *dvp = ddp->d_vnode, *vp;
-	struct dentry *dp, *stale = nullptr;
+	struct dentry *dp;
+	std::vector<struct dentry *> stale;
 	char node[PATH_MAX];
 	void *data = nullptr;
 	file *fp;
 	int error;
 
-	/* Name it as namei() would: the parent's path in its mount. */
+	/*
+	 * Name it as namei() would: the parent's path in its mount. Copy that
+	 * path with dentry_path(): the vnode lock held here doesn't keep a
+	 * rename of a directory above ddp from replacing it.
+	 */
 	error = ENAMETOOLONG;
-	if (snprintf(node, sizeof(node), "%s/%s",
-		     strcmp(ddp->d_path, "/") ? ddp->d_path : "",
-		     filename) >= (int)sizeof(node))
-		goto out;
+	{
+		std::string dir = dentry_path(ddp);
+		if (snprintf(node, sizeof(node), "%s/%s",
+			     dir != "/" ? dir.c_str() : "",
+			     filename) >= (int)sizeof(node))
+			goto out;
+	}
 
 	try {
 		fileref f = make_file<vfs_file>(flags & ~(O_CREAT | O_TRUNC));
@@ -151,19 +159,16 @@ create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
 	}
 	fp->f_data = data;
 
-	dp = dentry_lookup(ddp->d_mount, node);
-	if (dp && dp->d_vnode != vp) {
-		/*
-		 * The name was cached for another object after namei()
-		 * missed it. The filesystem has just created or opened vp
-		 * under that name, so vp is the newer answer: replace it.
-		 */
+	/*
+	 * dentry_alloc() returns the dentry already cached under the name, if
+	 * there is one. If that dentry is for another object, it was cached
+	 * after namei() missed the name. The filesystem has just created or
+	 * opened vp under that name, so vp is the newer answer: replace it.
+	 */
+	while ((dp = dentry_alloc(ddp, vp, node)) && dp->d_vnode != vp) {
 		dentry_remove(dp);
-		stale = dp;
-		dp = nullptr;
+		stale.push_back(dp);
 	}
-	if (!dp)
-		dp = dentry_alloc(ddp, vp, node);
 	if (dp) {
 		fp->f_dentry = dentry_ref(dp, false);
 		*fpp = fp;
@@ -176,8 +181,8 @@ create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
 	vput(vp);
 out:
 	vn_unlock(dvp);
-	if (stale)
-		drele(stale);
+	for (auto *sdp : stale)
+		drele(sdp);
 	drele(ddp);
 	return error;
 }
@@ -843,17 +848,6 @@ strip_trailing(char *path, char ch)
 	path[len] = '\0';
 }
 
-/* True if a is b or an ancestor of b in the dentry tree. */
-static bool
-dentry_is_ancestor(struct dentry *a, struct dentry *b)
-{
-	for (; b; b = b->d_parent) {
-		if (a == b)
-			return true;
-	}
-	return false;
-}
-
 int
 sys_rename(char *src, char *dest)
 {
@@ -1418,7 +1412,20 @@ sys_fchdir(struct file *fp, char *cwd)
 		vn_unlock(dvp);
 		return EBADF;
 	}
-	strlcpy(cwd, fp->f_dentry->d_path, PATH_MAX);
+	/*
+	 * The cwd is an absolute path, but d_path is relative to the mount
+	 * point, so prepend the mount point (unless it is the root, "/").
+	 */
+	const char *mpath = fp->f_dentry->d_mount->m_path;
+	std::string dpath_copy = dentry_path(fp->f_dentry.get());
+	const char *dpath = dpath_copy.c_str();
+	if (!strcmp(mpath, "/")) {
+		strlcpy(cwd, dpath, PATH_MAX);
+	} else {
+		strlcpy(cwd, mpath, PATH_MAX);
+		if (strcmp(dpath, "/"))
+			strlcat(cwd, dpath, PATH_MAX);
+	}
 	vn_unlock(dvp);
 	return 0;
 }
@@ -1621,9 +1628,9 @@ sys_utimensat(int dirfd, const char *pathname, const struct timespec times[2], i
 	    return ENOTDIR;
 
 	if (pathname)
-	    ap = std::string(fp->f_dentry->d_path) + "/" + pathname;
+	    ap = dentry_path(fp->f_dentry.get()) + "/" + pathname;
 	else
-	    ap = fp->f_dentry->d_path;
+	    ap = dentry_path(fp->f_dentry.get());
 
 	ap = std::string(fp->f_dentry->d_mount->m_path) + "/" + ap;
     }
@@ -1668,7 +1675,7 @@ sys_futimens(int fd, const struct timespec times[2])
     if (!fp->f_dentry)
         return EBADF;
 
-    std::string pathname = std::string(fp->f_dentry->d_mount->m_path) + fp->f_dentry->d_path;
+    std::string pathname = std::string(fp->f_dentry->d_mount->m_path) + dentry_path(fp->f_dentry.get());
     auto error = sys_utimensat(AT_FDCWD, pathname.c_str(), times, 0, false);
     return error;
 }
