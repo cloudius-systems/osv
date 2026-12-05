@@ -15,6 +15,7 @@
 #endif
 
 #include <sys/mman.h>
+#include <setjmp.h>
 #include <string.h>
 
 #include <iostream>
@@ -27,9 +28,98 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 
+static sigjmp_buf fault_env;
+static int fault_code;
+static void *fault_addr;
+static int fault_errno;
+static void fault_info_handler(int sig, siginfo_t *si, void *unused)
+{
+    fault_code = si->si_code;
+    fault_addr = si->si_addr;
+    fault_errno = si->si_errno;
+    // Skip the faulting access.
+    siglongjmp(fault_env, 1);
+}
+
+// Make the access that access() does, and return whether it faulted.
+template <typename Access>
+static bool faults(Access access)
+{
+    fault_code = 0;
+    fault_addr = nullptr;
+    fault_errno = -1;
+    if (sigsetjmp(fault_env, 1)) {
+        return true;
+    }
+    access();
+    return false;
+}
+
+// Check that a SIGSEGV handler gets the address that faulted, not just its
+// page, and an si_code that tells a missing mapping (SEGV_MAPERR) from an
+// access the mapping doesn't allow (SEGV_ACCERR).
+static void test_sigsegv_siginfo()
+{
+    struct sigaction sa = {}, old;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_sigaction = fault_info_handler;
+    assert(sigaction(SIGSEGV, &sa, &old) == 0);
+
+    char *p = (char*) mmap(NULL, 4096, PROT_READ, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    assert(p != MAP_FAILED);
+    // A write to a read-only page that was never touched.
+    assert(faults([p] { *(volatile char*)(p + 123) = 1; }));
+    assert(fault_code == SEGV_ACCERR);
+    assert(fault_addr == p + 123);
+    assert(fault_errno == 0);
+    // A write to a read-only page that is present.
+    (void) *(volatile char*)p;
+    assert(faults([p] { *(volatile char*)(p + 456) = 1; }));
+    assert(fault_code == SEGV_ACCERR);
+    assert(fault_addr == p + 456);
+    assert(fault_errno == 0);
+    // A read of an address that isn't mapped.
+    assert(munmap(p, 4096) == 0);
+    assert(faults([p] { (void) *(volatile char*)(p + 789); }));
+    assert(fault_code == SEGV_MAPERR);
+    assert(fault_addr == p + 789);
+    assert(fault_errno == 0);
+
+    assert(sigaction(SIGSEGV, &old, NULL) == 0);
+}
+
+// Check that a SIGBUS handler for an access beyond the end of a mapped file
+// gets si_code BUS_ADRERR.
+static void test_sigbus_siginfo()
+{
+    struct sigaction sa = {}, old;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_sigaction = fault_info_handler;
+    assert(sigaction(SIGBUS, &sa, &old) == 0);
+
+    const char *path = "/tmp/tst-mmap-sigbus";
+    int fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0644);
+    assert(fd >= 0);
+    assert(ftruncate(fd, 100) == 0);
+    char *p = (char*) mmap(NULL, 8192, PROT_READ, MAP_SHARED, fd, 0);
+    assert(p != MAP_FAILED);
+    assert(faults([p] { (void) *(volatile char*)(p + 4096 + 10); }));
+    assert(fault_code == BUS_ADRERR);
+    assert(fault_errno == 0);
+    assert(munmap(p, 8192) == 0);
+    close(fd);
+    unlink(path);
+
+    assert(sigaction(SIGBUS, &old, NULL) == 0);
+}
+
 int main(int argc, char **argv)
 {
     std::cerr << "Running mmap tests\n";
+    test_sigsegv_siginfo();
+    test_sigbus_siginfo();
     // Test that munmap actually recycles the physical memory allocated by mmap
     for (int i = 0; i < 1000; i++) {
         constexpr size_t size = 1<<20;
