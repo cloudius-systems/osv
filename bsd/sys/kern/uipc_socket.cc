@@ -3508,6 +3508,7 @@ soisdisconnected(struct socket *so)
 	 * the socket from getting freed in the middle of this function, so
 	 * bump the reference count.
 	 */
+	bool had_refs = so->so_count > 0;
 	soref(so);
 	so->so_state &= ~(SS_ISCONNECTING|SS_ISCONNECTED|SS_ISDISCONNECTING);
 	so->so_state |= SS_ISDISCONNECTED;
@@ -3517,12 +3518,19 @@ soisdisconnected(struct socket *so)
 	sbdrop_locked(so, &so->so_snd, so->so_snd.sb_cc);
 	sowwakeup_locked(so);
 	/*
-	 * If we have the only reference, then we need to call sorele to
-	 * free the socket.  If not, then we just quietly drop the ref
-	 * count ourselves to avoid taking the accept lock and possibly
-	 * deadlocking.
+	 * If someone dropped their reference while we held ours and ours is
+	 * now the only one, then they left the freeing to us, and we need to
+	 * call sorele to free the socket.  If not, then we just quietly drop
+	 * the ref count ourselves to avoid taking the accept lock and
+	 * possibly deadlocking.
+	 *
+	 * A socket that had no references when we were called, such as a
+	 * connection still waiting in a listen queue, is freed by whoever
+	 * disconnects it: soabort() frees it after pru_abort() returns, and
+	 * tcp_close() frees one with INP_SOCKREF after this call.  Freeing it
+	 * here would free it twice.
 	 */
-	if (so->so_count == 1) {
+	if (had_refs && so->so_count == 1) {
 		do_release = true;
 	} else {
 		so->so_count--;
