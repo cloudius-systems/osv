@@ -281,6 +281,7 @@ tests += tst-mmap-cow.so
 tests += tst-locale-data.so
 tests += misc-locale-dump.so
 tests += tst-listen-backlog.so
+tests += tst-listen-close-queued.so
 internal-api-tests += tst-random-flush.so
 tests += tst-umount-release.so
 internal-api-tests += tst-umount-release.so
