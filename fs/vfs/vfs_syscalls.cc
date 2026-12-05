@@ -893,17 +893,6 @@ strip_trailing(char *path, char ch)
 	path[len] = '\0';
 }
 
-/* True if a is b or an ancestor of b in the dentry tree. */
-static bool
-dentry_is_ancestor(struct dentry *a, struct dentry *b)
-{
-	for (; b; b = b->d_parent) {
-		if (a == b)
-			return true;
-	}
-	return false;
-}
-
 int
 sys_rename(char *src, char *dest)
 {
