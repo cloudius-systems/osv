@@ -508,11 +508,12 @@ solisten_proto(struct socket *so, int backlog)
 	SOCK_LOCK_ASSERT(so);
 
 	/*
-	 * Honour the application's backlog up to somaxconn, as Linux does.  A
-	 * backlog below SOMAXCONN still gets SOMAXCONN: an overflowing queue
+	 * Honour the application's backlog up to somaxconn, as Linux does: a
+	 * negative backlog means somaxconn there too.  A backlog below
+	 * SOMAXCONN, 0 included, still gets SOMAXCONN: an overflowing queue
 	 * used to reset connections, and tools such as iperf ask for 5.
 	 */
-	if (backlog <= 0 || backlog > somaxconn)
+	if (backlog < 0 || backlog > somaxconn)
 		backlog = somaxconn;
 	if (backlog < SOMAXCONN)
 		backlog = SOMAXCONN;
