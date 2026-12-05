@@ -567,6 +567,24 @@ dentry_move(struct dentry *dp, struct dentry *parent_dp, const char *name)
     }
 }
 
+/*
+ * True if a is b or an ancestor of b in the dentry tree. dentry_move_lock
+ * keeps every d_parent on the way from changing, and with it every dentry on
+ * the way alive, as each holds a reference to its parent. Without it, the
+ * rename of a directory above b could move that directory and drop the last
+ * reference to its old parent while the walk was there.
+ */
+bool dentry_is_ancestor(struct dentry *a, struct dentry *b)
+{
+    SCOPE_LOCK(dentry_move_lock);
+    for (; b; b = b->d_parent) {
+        if (a == b) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string dentry_path(struct dentry *dp)
 {
     // Allocate outside the RCU read lock, which disables preemption.
