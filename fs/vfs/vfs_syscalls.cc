@@ -114,18 +114,19 @@ out:
  * vop_create_open. The descriptor gets the object that was created, even if
  * its name has been replaced since, and the open context the filesystem
  * returned, without a second open. Called with ddp held and its vnode
- * locked; releases both.
+ * locked; releases both. On success *createdp says whether the file was
+ * created.
  */
 static int
 create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
-	    struct file **fpp)
+	    struct file **fpp, int *createdp)
 {
 	struct vnode *dvp = ddp->d_vnode, *vp;
 	struct dentry *dp, *stale = nullptr;
 	char node[PATH_MAX];
 	void *data = nullptr;
 	file *fp;
-	int error;
+	int error, created = 0;
 
 	/* Name it as namei() would: the parent's path in its mount. */
 	error = ENAMETOOLONG;
@@ -144,7 +145,7 @@ create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
 	}
 
 	error = dvp->v_op->vop_create_open(dvp, filename, flags, mode, &vp,
-					   &data);
+					   &data, &created);
 	if (error) {
 		delete fp;
 		goto out;
@@ -167,6 +168,7 @@ create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
 	if (dp) {
 		fp->f_dentry = dentry_ref(dp, false);
 		*fpp = fp;
+		*createdp = created;
 	} else {
 		/* Opened but not nameable: close it once, here. */
 		VOP_CLOSE(vp, fp);
@@ -211,8 +213,12 @@ sys_open(char *path, int flags, mode_t mode, struct file **fpp)
 			if (ddp->d_vnode->v_op->vop_create_open) {
 				mode &= ~S_IFMT;
 				mode |= S_IFREG;
-				return create_open(ddp, filename, flags, mode,
-						   fpp);
+				int created = 0;
+				error = create_open(ddp, filename, flags, mode,
+						    fpp, &created);
+				if (created)
+					osv_inotify_notify(path, IN_CREATE, 0, 0);
+				return error;
 			}
 			/*
 			 * Hold the directory's lock from checking that the file
