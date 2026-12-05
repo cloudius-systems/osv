@@ -417,7 +417,12 @@ const char *__tm_to_tzname(const struct tm *tm)
 	const void *p = tm->__tm_zone;
 	LOCK(lock);
 	do_tzset();
-	if (p != __utc && p != __tzname[0] && p != __tzname[1] &&
+	if (!p || !*(const char *)p) {
+		/* A struct tm the program filled in itself has no zone: name
+		 * it from tm_isdst, as glibc's strftime() does.  NB: strftime()
+		 * does not call this for a negative tm_isdst. */
+		p = tm->tm_isdst > 1 ? "?" : __tzname[tm->tm_isdst > 0];
+	} else if (p != __utc && p != __tzname[0] && p != __tzname[1] &&
 	    (!zi || (uintptr_t)p-(uintptr_t)abbrevs >= abbrevs_end - abbrevs))
 		p = "";
 	UNLOCK(lock);
