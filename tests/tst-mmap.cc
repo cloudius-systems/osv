@@ -220,6 +220,14 @@ int main(int argc, char **argv)
     snprintf(xbuf_range, sizeof(xbuf_range), "%lx-%lx r-x",
              (unsigned long)xbuf, (unsigned long)xbuf + 4096);
     assert(maps.find(xbuf_range) != std::string::npos);
+    // Check that every line of /proc/self/maps describes a non-empty range.
+    // OSv used to list the two empty vmas that mark the edges of its vma
+    // list, as "0-0 ---p" and "400000000000-400000000000 ---p".
+    for (size_t pos = 0; pos < maps.size(); pos = maps.find('\n', pos) + 1) {
+        unsigned long start, end;
+        assert(sscanf(maps.c_str() + pos, "%lx-%lx ", &start, &end) == 2);
+        assert(start < end);
+    }
 
     // Test that fstat() of a shared-memory object describes a regular file,
     // and that /proc/self/maps shows its shared mappings with "s" (not "p")
