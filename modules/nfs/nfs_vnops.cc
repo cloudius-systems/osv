@@ -11,6 +11,7 @@
 #include <osv/vnode.h>
 #include <osv/file.h>
 #include <osv/mount.h>
+#include <osv/dentry.h>
 
 #include "nfs.hh"
 
@@ -31,13 +32,16 @@ static inline struct nfsdir *get_dir_handle(struct vnode *node)
 }
 
 
-static const char *get_node_name(struct vnode *node)
+// The path of the node's first name, or an empty string if it has none. A
+// copy, made with dentry_path(): the rename of a directory above the node
+// changes the dentry's path, and frees the old one, without the node's lock.
+static std::string get_node_name(struct vnode *node)
 {
     if (LIST_EMPTY(&node->v_names) == 1) {
-        return nullptr;
+        return std::string();
     }
 
-    return LIST_FIRST(&node->v_names)->d_path;
+    return dentry_path(LIST_FIRST(&node->v_names));
 }
 
 static inline std::string mkpath(struct vnode *node, const char *name)
@@ -50,7 +54,7 @@ static inline std::string mkpath(struct vnode *node, const char *name)
 int nfs_op_open(struct file *fp)
 {
     struct vnode *vp = file_dentry(fp)->d_vnode;
-    std::string path(fp->f_dentry->d_path);
+    std::string path(dentry_path(fp->f_dentry.get()));
     int err_no;
     auto nfs = get_nfs_context(vp, err_no);
     int flags = file_flags(fp);
@@ -438,12 +442,12 @@ static int nfs_op_getattr(struct vnode *vp, struct vattr *attr)
     }
 
     auto path = get_node_name(vp);
-    if (!path) {
+    if (path.empty()) {
         return ENOENT;
     }
 
     // Get the file infos.
-    int ret = nfs_stat64(nfs, path, &st);
+    int ret = nfs_stat64(nfs, path.c_str(), &st);
     if (ret) {
         return -ret;
     }
@@ -481,18 +485,18 @@ static int nfs_op_setattr(struct vnode *vp, struct vattr *attr)
     }
 
     auto path = get_node_name(vp);
-    if (!path) {
+    if (path.empty()) {
         return ENOENT;
     }
 
     // Change all that we can change with libnfs.
 
-    ret = nfs_chmod(nfs, path, attr->va_mode);
+    ret = nfs_chmod(nfs, path.c_str(), attr->va_mode);
     if (ret) {
         return -ret;
     }
 
-    ret = nfs_chown(nfs, path, attr->va_uid, attr->va_gid);
+    ret = nfs_chown(nfs, path.c_str(), attr->va_uid, attr->va_gid);
     if (ret) {
         return -ret;
     }
@@ -509,7 +513,7 @@ static int nfs_op_truncate(struct vnode *vp, off_t length)
         return err_no;
     }
 
-    int ret = nfs_truncate(nfs, get_node_name(vp), length);
+    int ret = nfs_truncate(nfs, get_node_name(vp).c_str(), length);
     if (ret) {
         return -ret;
     }
@@ -532,7 +536,7 @@ static int nfs_op_readlink(struct vnode *vp, struct uio *uio)
     auto path = get_node_name(vp);
 
     memset(buf, 0, sizeof(buf));
-    int ret = nfs_readlink(nfs, path, buf, sizeof(buf));
+    int ret = nfs_readlink(nfs, path.c_str(), buf, sizeof(buf));
     if (ret) {
         return -ret;
     }
