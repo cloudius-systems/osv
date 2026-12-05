@@ -274,6 +274,7 @@ tests += tst-dentry-rename-child.so
 tests += misc-tcp-syncache-flood.so
 tests += tst-umount-vget.so
 tests += tst-signalfd.so
+tests += lib-fork-atfork.so
 tests += tst-locale-builtin.so
 tests += tst-locale-ctype.so
 tests += misc-ctype-dump.so
@@ -281,6 +282,9 @@ tests += tst-mmap-cow.so
 tests += tst-locale-data.so
 tests += misc-locale-dump.so
 tests += tst-listen-backlog.so
+tests += tst-fork.so
+tests += tst-execve.so
+tests += payload-exit7.so
 internal-api-tests += tst-random-flush.so
 tests += tst-umount-release.so
 internal-api-tests += tst-umount-release.so
@@ -289,6 +293,7 @@ $(out)/tests/tst-umount-release.o: COMMON += -DCONF_ZFS_OPENZFS
 endif
 tests += tst-blk-inflight.so
 internal-api-tests += tst-blk-inflight.so
+tests += tst-fork-pthread-self.so
 
 # tst-pmu calls the kernel's x64 PMU readout, which only conf_pmu=1 builds.
 ifeq ($(arch),x64)
