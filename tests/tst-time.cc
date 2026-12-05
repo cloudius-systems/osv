@@ -235,15 +235,18 @@ TEST(time, strftime_null_tm_zone) {
   struct tm t;
   memset(&t, 0, sizeof(tm));
 
-  //char buf[64];
+  char buf[64];
 
   setenv("TZ", "America/Los_Angeles", 1);
   tzset();
 
   t.tm_isdst = 0; // "0 if Daylight Savings Time is not in effect".
-  /* TODO: Pending musl upgrade
   EXPECT_EQ(5U, strftime(buf, sizeof(buf), "<%Z>", &t));
-  EXPECT_STREQ("<PST>", buf);*/
+  EXPECT_STREQ("<PST>", buf);
+
+  t.tm_isdst = 1;
+  EXPECT_EQ(5U, strftime(buf, sizeof(buf), "<%Z>", &t));
+  EXPECT_STREQ("<PDT>", buf);
 
 #if defined(__BIONIC__) // glibc 2.19 only copes with tm_isdst being 0 and 1.
   t.tm_isdst = 2; // "positive if Daylight Savings Time is in effect"
@@ -259,9 +262,8 @@ TEST(time, strftime_null_tm_zone) {
   tzset();
 
   t.tm_isdst = 0;
-  /* TODO: Pending musl upgrade
   EXPECT_EQ(5U, strftime(buf, sizeof(buf), "<%Z>", &t));
-  EXPECT_STREQ("<UTC>", buf);*/
+  EXPECT_STREQ("<UTC>", buf);
 
 #if defined(__BIONIC__) // glibc 2.19 thinks UTC DST is "UTC".
   t.tm_isdst = 1; // UTC has no DST.
