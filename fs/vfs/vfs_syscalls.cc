@@ -121,7 +121,8 @@ create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
 	    struct file **fpp)
 {
 	struct vnode *dvp = ddp->d_vnode, *vp;
-	struct dentry *dp, *stale = nullptr;
+	struct dentry *dp;
+	std::vector<struct dentry *> stale;
 	char node[PATH_MAX];
 	void *data = nullptr;
 	file *fp;
@@ -158,19 +159,16 @@ create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
 	}
 	fp->f_data = data;
 
-	dp = dentry_lookup(ddp->d_mount, node);
-	if (dp && dp->d_vnode != vp) {
-		/*
-		 * The name was cached for another object after namei()
-		 * missed it. The filesystem has just created or opened vp
-		 * under that name, so vp is the newer answer: replace it.
-		 */
+	/*
+	 * dentry_alloc() returns the dentry already cached under the name, if
+	 * there is one. If that dentry is for another object, it was cached
+	 * after namei() missed the name. The filesystem has just created or
+	 * opened vp under that name, so vp is the newer answer: replace it.
+	 */
+	while ((dp = dentry_alloc(ddp, vp, node)) && dp->d_vnode != vp) {
 		dentry_remove(dp);
-		stale = dp;
-		dp = nullptr;
+		stale.push_back(dp);
 	}
-	if (!dp)
-		dp = dentry_alloc(ddp, vp, node);
 	if (dp) {
 		fp->f_dentry = dentry_ref(dp, false);
 		*fpp = fp;
@@ -183,8 +181,8 @@ create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
 	vput(vp);
 out:
 	vn_unlock(dvp);
-	if (stale)
-		drele(stale);
+	for (auto *sdp : stale)
+		drele(sdp);
 	drele(ddp);
 	return error;
 }

@@ -177,14 +177,28 @@ static bool run(const std::string& top, int seconds)
         t.join();
     }
 
-    // Wherever the renames stopped, put the names back.
+    // Wherever the renames stopped, put the names back, and check that the
+    // tree has only the names it should have. A lookup that raced a rename
+    // used to leave a dentry under a name that was gone; a later lookup of
+    // that name then found it, and a rename to it saw the same file and did
+    // nothing.
     rename(Z.c_str(), A.c_str());
     rename((A + "/b/y").c_str(), (A + "/b/c").c_str());
+    struct stat st;
+    bool ok = true;
+    for (auto& p : {Z, A + "/b/y", A + "/b/y/d/f"}) {
+        if (stat(p.c_str(), &st) == 0) {
+            printf("FAIL: %s exists after the renames back\n", p.c_str());
+            ok = false;
+        }
+    }
+    if (stat(f.c_str(), &st) != 0) {
+        printf("FAIL: stat(%s) after the renames back: %s\n", f.c_str(), strerror(errno));
+        ok = false;
+    }
 
     // Check that the descriptors on c and d resolve to their real paths
     // after all the renames.
-    struct stat st;
-    bool ok = true;
     if (fstatat(fd_d, "f", &st, 0) != 0 || st.st_size != 4096) {
         printf("FAIL: fstatat(fd on %s/b/c/d, \"f\"): %s\n", A.c_str(), strerror(errno));
         ok = false;
@@ -199,9 +213,15 @@ static bool run(const std::string& top, int seconds)
     close(fd_b);
     close(fd_c);
     close(fd_d);
-    unlink(f.c_str());
+    if (unlink(f.c_str()) != 0) {
+        printf("FAIL: unlink(%s): %s\n", f.c_str(), strerror(errno));
+        ok = false;
+    }
     for (auto& p : {A + "/b/c/d", A + "/b/c", A + "/b", A}) {
-        rmdir(p.c_str());
+        if (rmdir(p.c_str()) != 0) {
+            printf("FAIL: rmdir(%s): %s\n", p.c_str(), strerror(errno));
+            ok = false;
+        }
     }
     printf("%s: %ld operations in %d seconds\n", top.c_str(), ops - ops_before, seconds);
     return ok;
