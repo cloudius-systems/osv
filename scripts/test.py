@@ -67,6 +67,18 @@ no_rng_tests = [
     "tst-random-seed.so",
 ]
 
+# Tests that also run on a root disk with four virtio-blk queues and four
+# vCPUs (the driver uses at most one queue per CPU): once with an MSI-X vector
+# per queue, and once with vectors=0, where the device has no MSI-X and one
+# shared interrupt must wake every queue's completion thread.  The default
+# run, with one queue, reaches neither path.  These runs pass the test its
+# disk, so that it fails if it cannot submit I/O on every queue.
+multiqueue_blk_tests = ["tst-mq-smoke.so"]
+multiqueue_blk_args = [
+    ['-c', '4', '--virtio-blk-queues', '4'],
+    ['-c', '4', '--virtio-blk-queues', '4', '--pass-args=-global virtio-blk-pci.vectors=0'],
+]
+
 class TestRunnerTest(SingleCommandTest):
     def __init__(self, name):
         super(TestRunnerTest, self).__init__(name, '%s /tests/%s' % (linux_ld if cmdargs.linux_ld else '', name))
@@ -75,6 +87,12 @@ class TestRunnerTest(SingleCommandTest):
         if self.name in no_rng_tests and self.hypervisor == 'qemu':
             run_command_in_guest(self.command, hypervisor=self.hypervisor,
                                  run_py_args=self.run_py_args + ['--no-rng']).join()
+            return
+        if self.name in multiqueue_blk_tests and self.hypervisor == 'qemu':
+            super(TestRunnerTest, self).run()
+            for extra in multiqueue_blk_args:
+                run_command_in_guest(self.command + ' /dev/vblk0', hypervisor=self.hypervisor,
+                                     run_py_args=self.run_py_args + extra).join()
             return
         scratch_args = scratch_nvme_tests.get(self.name)
         if scratch_args is None or self.hypervisor != 'qemu':

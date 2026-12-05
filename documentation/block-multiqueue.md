@@ -28,13 +28,14 @@ on the common path.
 
 When the host offers `VIRTIO_BLK_F_MQ`, the driver reads `num_queues`
 from the device config and `probe_virt_queues()` sets up that many
-virtqueues.  The probed count is authoritative: a per-queue lock vector
-(`_queue_locks`) is sized to match, and a single completion thread services
-all of them.
+virtqueues.  The probed count, capped at the number of CPUs, is
+authoritative: a per-queue lock vector (`_queue_locks`) is sized to match, and
+each queue gets its own completion thread.  More queues than CPUs would never
+be used, because `make_request()` picks the queue by CPU.
 
 ```c
 probe_virt_queues();
-_num_queues = virtio_driver::_num_queues;
+_num_queues = std::min<u32>(virtio_driver::_num_queues, sched::cpus.size());
 ...
 _queue_locks = std::vector<mutex>(_num_queues);
 ```
@@ -57,44 +58,40 @@ mapped to the same queue (more vCPUs than queues) share that queue's lock.
 
 ## Completion path
 
+Each queue has its own completion thread.  With several queues, thread i is
+created pinned to CPU i.  `make_request()` sends CPU i's requests to queue i
+(CPU i modulo the queue count when there are fewer queues than CPUs), so a
+completion is handled on its queue's CPU.  Each thread has a 256 KB stack, as
+the single thread did, so a device with N queues uses N of them.
+
 With MSI-X the transport assigns one interrupt vector per virtqueue
 (`setup_queue()` maps queue index i to MSI-X entry i), so a completion on any
 queue raises that queue's own vector.  We register a per-queue ISR for every
-vector; each ISR disables its own queue's interrupts and wakes a single shared
-completion thread.  That thread sleeps until any queue's used ring has pending
-completions (re-arming interrupts on every queue and re-checking before it
-sleeps, so a completion arriving during the check is never missed), and when
-woken it drains every queue, taking each queue's lock so it cannot race with
-that queue's owner:
+vector; each ISR disables its own queue's interrupts and wakes that queue's
+thread, and the interrupt manager moves the vector to the thread's CPU.
+
+Without MSI-X (PCI INTx, or MMIO) one shared interrupt line does not say
+which queue completed.  Its handler disables interrupts on every queue and
+wakes every queue's thread.
+
+Each thread sleeps until its own queue's used ring has pending completions
+(re-arming that queue's interrupts and re-checking before it sleeps, so a
+completion arriving during the check is never missed), then drains that
+queue.  It takes no lock while draining: it is the queue's only consumer.  It
+must not take the queue's submission lock, because a submitter sleeping in
+`add_buf_wait()` for ring space holds that lock.
 
 ```c
-for (int q = 0; q < _num_queues; q++) {
-    WITH_LOCK(_queue_locks[q]) {
-        drain_queue(get_virt_queue(q));
-        get_virt_queue(q)->wakeup_waiter();
+void blk::req_done(int qid)
+{
+    auto* queue = get_virt_queue(qid);
+    while (1) {
+        virtio_driver::wait_for_queue(queue, &vring::used_ring_not_empty);
+        // complete every finished request on this queue
+        queue->wakeup_waiter();
     }
 }
 ```
-
-So all queues (vrings) and their MSI-X vectors are fully used; the single
-consumer thread is only the *completion-side* fan-in, not a per-queue
-bottleneck (submission is lock-per-queue and runs on the owning CPU).  On the
-non-MSI-X / MMIO path a single shared IRQ line fans into the same all-queue
-drain.
-
-The wake predicate checks every queue's used ring and re-arms interrupts on
-all queues when none have work, so a completion landing on any queue wakes
-the single thread.
-
-### Known limitation
-
-Because only one MSI/legacy interrupt vector is wired, completions for all
-queues are processed from the CPU that takes the interrupt (typically
-CPU 0), which then reaches across queues on the owners' behalf.  A future
-change can register a per-queue interrupt (as the NVMe driver does via
-`driver::register_io_interrupt()`), so each queue's completions land on
-its owning CPU and the cross-queue drain loop can be dropped.  The
-submission path already scales; only completion handling is centralised.
 
 ## Configuration
 
