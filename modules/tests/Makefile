@@ -252,6 +252,8 @@ tests += tst-tls-dlopen-gd.so libtls_gd.so libtls_gd_user.so
 tests += tst-swapcontext.so
 endif
 tests += tst-stdout-unbuffered.so
+tests += tst-tls-osv.so
+tests += libtls_osv.so
 
 tests += testrunner.so
 tests += tst-inotify.so
@@ -438,6 +440,16 @@ $(out)/tests/tst-tls-dlopen-gd.so: \
 		$(out)/tests/libtls_gd.so
 	$(makedir)
 	$(call quiet, cd $(out); $(CXX) $(CXXFLAGS) $(LDFLAGS) -pthread -shared -o $@ $< tests/libtls_gd.so, CXX tests/tst-tls-dlopen-gd.cc)
+
+# libtls_osv.so is built by the main Makefile (in stage1), with the rules for
+# OSv's own shared objects, which is what tst-tls-osv.so tests: never rebuild
+# it here with this Makefile's rules.
+$(out)/tests/libtls_osv.so: ;
+$(out)/tests/tst-tls-osv.so: \
+		$(src)/tests/tst-tls-osv.cc \
+		$(out)/tests/libtls_osv.so
+	$(makedir)
+	$(call quiet, cd $(out); $(CXX) $(CXXFLAGS) $(LDFLAGS) -pthread -shared -o $@ $< tests/libtls_osv.so, CXX tests/tst-tls-osv.cc)
 
 $(out)/tests/libtls_gold.so: COMMON += -fuse-ld=gold
 $(out)/tests/libtls_gold.so: $(out)/tests/libtls.o

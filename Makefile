@@ -512,6 +512,16 @@ $(out)/%.o: %.s $(out)/gen/include/osv/kernel_config_hide_symbols.h
 	$(call quiet, $(CXX) $(CXXFLAGS) $(ASFLAGS) -c -o $@ $<, AS $*.s)
 
 %.so: EXTRA_FLAGS = -fPIC -shared -z relro -z lazy
+ifeq ($(arch),aarch64)
+# conf/aarch64.mk compiles everything with -ftls-model=local-exec, which is
+# right for the kernel but not for a shared object.  A local-exec access reads
+# a fixed offset from the thread pointer, as if the object were the
+# executable, whose TLS block comes first.  So the dynamic linker never places
+# the object's TLS block, and the object's thread-local variables overlap
+# those of the executable, the kernel, and other such objects.  Use the dynamic
+# model, which with -mtls-dialect=desc goes through TLS descriptors.
+%.so: EXTRA_FLAGS += -ftls-model=global-dynamic
+endif
 %.so: %.o
 	$(makedir)
 	$(q-build-so)
@@ -2217,6 +2227,11 @@ $(out)/dummy-shlib.so: $(out)/dummy-shlib.o
 
 stage1_targets = $(out)/arch/$(arch)/boot.o $(out)/loader.o $(out)/runtime.o $(drivers:%=$(out)/%) $(objects:%=$(out)/%) $(out)/dummy-shlib.so
 stage1: $(stage1_targets) links
+# tests/libtls_osv.so, which tst-tls-osv.so tests, is built here, with the
+# rules for OSv's own shared objects, before modules/tests is built.  Like the
+# OpenZFS user-space libraries, it is not kernel code.
+stage1: $(out)/tests/libtls_osv.so
+$(out)/tests/libtls_osv.o: kernel-defines =
 .PHONY: stage1
 
 loader_options_dep = $(out)/arch/$(arch)/loader_options.ld
