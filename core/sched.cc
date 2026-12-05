@@ -646,9 +646,10 @@ void thread::pin(cpu *target_cpu)
             // interrupts disabled, so t has switched out by now.  Move it the
             // way load_balance() moves a queued thread; the target CPU
             // resumes its timers and converts its runtime when it enqueues
-            // it.  t must still belong to this CPU: another thread's
-            // pin(&t, ...) may have moved it meanwhile, and only code on this
-            // CPU can move it off this CPU, so the check holds under irq_lock.
+            // it.  t must still belong to this CPU.  Another thread's
+            // pin(&t, ...) may have moved it meanwhile, or load_balance() may
+            // have, after another thread's unpin(&t).  Only code on this CPU
+            // can move it off this CPU, so the check holds under irq_lock.
             // The exchange keeps a concurrent wake() from queueing t on this
             // CPU while it is being moved.  If either check fails, wakeme
             // leaves t alone and pin() tries again.
@@ -675,8 +676,9 @@ void thread::pin(cpu *target_cpu)
         WITH_LOCK(irq_lock) {
             // Note that wakeme is on source_cpu, and irq is disabled, so it
             // will not actually run until we stop running.  Starting it may
-            // have preempted us, and another thread's pin(&t, ...) may have
-            // moved us meanwhile: then only let wakeme finish, and try again
+            // have preempted us, and meanwhile another thread's pin(&t, ...)
+            // may have moved us, or load_balance() may have, after another
+            // thread's unpin(&t).  Then only let wakeme finish, and try again
             // from the CPU we are on now.
             if (cpu::current() == source_cpu) {
                 t._detached_state->st.store(thread::status::waiting);
