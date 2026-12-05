@@ -41,6 +41,13 @@ mmap64 = mmap;
 
 /* stdio */
 __dup3 = dup3;
+fseeko64 = fseeko;
+ftello64 = ftello;
+fopen64 = fopen;
+freopen64 = freopen;
+tmpfile64 = tmpfile;
+fgetpos64 = fgetpos;
+fsetpos64 = fsetpos;
 
 /* string */
 __strtok_r = strtok_r;
@@ -65,7 +72,18 @@ stat64 = stat;
 fstat64 = fstat;
 lstat64 = lstat;
 fstatat64 = fstatat;
+__fstat = fstat;
+alphasort64 = alphasort;
+scandir64 = scandir;
+nftw64 = nftw;
+glob64 = glob;
+globfree64 = globfree;
 __lseek = lseek;
+
+/* temp */
+mkstemp64 = mkstemp;
+mkostemp64 = mkostemp;
+mkostemps64 = mkostemps;
 
 __getauxval = getauxval;
 __getpagesize = getpagesize;
