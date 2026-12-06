@@ -114,8 +114,8 @@ out:
  * vop_create_open. The descriptor gets the object that was created, even if
  * its name has been replaced since, and the open context the filesystem
  * returned, without a second open. Called with ddp held and its vnode
- * locked; releases both. On success *createdp says whether the file was
- * created.
+ * locked; releases both. *createdp says whether the file was created, also
+ * when a later step fails.
  */
 static int
 create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
@@ -150,6 +150,7 @@ create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
 		delete fp;
 		goto out;
 	}
+	*createdp = created;
 	fp->f_data = data;
 
 	dp = dentry_lookup(ddp->d_mount, node);
@@ -168,7 +169,6 @@ create_open(struct dentry *ddp, char *filename, int flags, mode_t mode,
 	if (dp) {
 		fp->f_dentry = dentry_ref(dp, false);
 		*fpp = fp;
-		*createdp = created;
 	} else {
 		/* Opened but not nameable: close it once, here. */
 		VOP_CLOSE(vp, fp);
