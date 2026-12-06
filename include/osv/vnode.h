@@ -199,9 +199,10 @@ struct vnops {
 	 * to 1 if the file was created, 0 if an existing one was opened. On
 	 * error the caller owns nothing and ignores *vpp, *datap and *createdp.
 	 * If the VFS then fails, it calls VOP_CLOSE once, with vp locked,
-	 * f_data set and no f_dentry, and reports no IN_CREATE. A filesystem that provides it applies O_TRUNC itself, here
-	 * and in VOP_OPEN, with the effects of VOP_TRUNCATE(vp, 0): the VFS
-	 * does not truncate before an open the filesystem may refuse.
+	 * f_data set and no f_dentry. A filesystem that provides it applies
+	 * O_TRUNC itself, here and in VOP_OPEN, with the effects of
+	 * VOP_TRUNCATE(vp, 0): the VFS does not truncate before an open the
+	 * filesystem may refuse.
 	 */
 	vnop_create_open_t	vop_create_open;
 };
