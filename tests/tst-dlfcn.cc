@@ -8,6 +8,7 @@
 #define BOOST_TEST_MODULE tst-dlfcn
 
 #include <dlfcn.h>
+#include <string>
 
 #include <boost/test/unit_test.hpp>
 namespace utf = boost::unit_test;
@@ -34,6 +35,27 @@ BOOST_AUTO_TEST_CASE(test_dlopen_with_empty_file_name)
     auto ref = dlopen("", RTLD_NOW);
     BOOST_REQUIRE(ref != NULL);
     BOOST_REQUIRE(dlsym(ref, "open") != NULL);
+    BOOST_REQUIRE(dlclose(ref) == 0);
+}
+
+// glibc-built objects compiled with _FILE_OFFSET_BITS=64 import the LFS64
+// names, so each must resolve, to the same function as its plain form.
+BOOST_AUTO_TEST_CASE(test_lfs64_names_resolve)
+{
+    static const char *const names[] = {
+        "fseeko", "ftello", "fopen", "freopen", "tmpfile", "fgetpos",
+        "fsetpos", "mkstemp", "mkostemp", "mkostemps", "glob", "globfree",
+        "nftw", "scandir", "alphasort", "fstat", "stat", "lstat",
+    };
+    auto ref = dlopen(NULL, RTLD_NOW);
+    BOOST_REQUIRE(ref != NULL);
+    for (auto name : names) {
+        auto plain = dlsym(ref, name);
+        auto lfs64 = dlsym(ref, (std::string(name) + "64").c_str());
+        BOOST_TEST_INFO(name);
+        BOOST_CHECK(plain != NULL);
+        BOOST_CHECK(lfs64 == plain);
+    }
     BOOST_REQUIRE(dlclose(ref) == 0);
 }
 

@@ -305,6 +305,12 @@ internal-api-tests += tst-random-vfs.so
 tests += tst-random-seed.so
 internal-api-tests += tst-random-seed.so
 tests += tst-pin-storm.so
+tests += tst-iconv-gb18030.so
+tests += tst-qsort.so
+
+# tst-qsort compiles musl's qsort.c in to test its internal helpers.
+$(out)/tests/tst-qsort.o: CFLAGS += -iquote $(src)/musl/src/internal \
+	-iquote $(src)/musl/arch/$(ARCH_STR) -Wno-dangling-pointer
 
 # Named locales (conf_locale=1, which reaches this Makefile via the
 # environment like conf_zfs): tst-locale-data checks either mode. With
