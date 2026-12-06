@@ -95,6 +95,7 @@ struct vnode {
 #define VROOT		0x0001		/* root of its file system */
 #define VISTTY		0x0002		/* device is tty */
 #define VPROTDEV	0x0004		/* protected device */
+#define VDEAD		0x0008		/* directory removed: no new entries */
 
 /*
  * Vnode attribute
