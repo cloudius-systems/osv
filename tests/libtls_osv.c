@@ -20,10 +20,11 @@ int *tls_osv_var_addr(void)
 }
 
 // A thread-local variable of the kernel, which the kernel's own code reaches
-// with the local-exec model.  The linker refuses a local-exec access to
-// another object's variable, so this one names the model a shared object
-// uses for it.
-extern __thread int errno __attribute__ ((tls_model ("global-dynamic")));
+// with the local-exec model.  This library reaches it with the dynamic model
+// that OSv's rules give shared objects; with a local-exec model it would not
+// link, since the linker refuses a local-exec access to another object's
+// variable.
+extern __thread int errno;
 
 int *tls_osv_errno_addr(void)
 {
