@@ -3506,10 +3506,13 @@ soisdisconnected(struct socket *so)
 	 * If user space has already closed the socket, then it's possible
 	 * for some of these wakeups to trigger soclose.  We need to prevent
 	 * the socket from getting freed in the middle of this function, so
-	 * bump the reference count.
+	 * bump the reference count.  Not for a socket that has none (see
+	 * below): soabort() checks its so_count without the lock.
 	 */
 	bool had_refs = so->so_count > 0;
-	soref(so);
+	if (had_refs) {
+		soref(so);
+	}
 	so->so_state &= ~(SS_ISCONNECTING|SS_ISCONNECTED|SS_ISDISCONNECTING);
 	so->so_state |= SS_ISDISCONNECTED;
 	so->so_rcv.sb_state |= SBS_CANTRCVMORE;
@@ -3530,10 +3533,12 @@ soisdisconnected(struct socket *so)
 	 * tcp_close() frees one with INP_SOCKREF after this call.  Freeing it
 	 * here would free it twice.
 	 */
-	if (had_refs && so->so_count == 1) {
-		do_release = true;
-	} else {
-		so->so_count--;
+	if (had_refs) {
+		if (so->so_count == 1) {
+			do_release = true;
+		} else {
+			so->so_count--;
+		}
 	}
 	SOCK_UNLOCK(so);
 	wakeup(&so->so_timeo);
