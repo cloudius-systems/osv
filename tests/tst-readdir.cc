@@ -81,6 +81,15 @@ int main(int argc, char **argv)
     iret = closedir(dir);
     report(iret == 0, "closedir");
 
+    // Check that opendir() of a file that isn't a directory fails with
+    // ENOTDIR.
+    errno = 0;
+    dir = opendir("/" SUBDIR "/tst-readdir/aaa");
+    report(dir == NULL && errno == ENOTDIR, "opendir of a file fails with ENOTDIR");
+    if (dir) {
+        closedir(dir);
+    }
+
     // test readdir_r() on directory with one file
     dir = opendir("/" SUBDIR "/tst-readdir");
     report(dir != NULL, "opendir");

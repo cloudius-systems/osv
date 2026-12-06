@@ -835,7 +835,7 @@ DIR *opendir(const char *path)
     if (!dir)
         return libc_error_ptr<DIR>(ENOMEM);
 
-    dir->fd = open(path, O_RDONLY);
+    dir->fd = open(path, O_RDONLY | O_DIRECTORY);
     if (dir->fd < 0) {
         delete dir;
         return nullptr;
