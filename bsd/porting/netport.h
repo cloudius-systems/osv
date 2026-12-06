@@ -20,6 +20,7 @@
 #define __NEED_socklen_t
 #include <bits/alltypes.h>
 #include <osv/bitops.h>
+#include <osv/kernel_config_networking_ipv6.h>
 
 __BEGIN_DECLS
 
@@ -161,6 +162,10 @@ extern int tick;
 
 #ifndef INET
     #define INET (1)
+#endif
+
+#if CONF_networking_ipv6
+    #define INET6 (1)
 #endif
 
 #ifdef _KERNEL
