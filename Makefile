@@ -1206,8 +1206,13 @@ endif
 
 libc += internal/_chk_fail.o
 libc_to_hide += internal/_chk_fail.o
+ifeq ($(conf_locale),1)
+libc += internal/osv-floatscan.o
+libc += internal/osv-intscan.o
+else
 libc += internal/floatscan.o
 libc += internal/intscan.o
+endif
 libc += internal/libc.o
 libc += internal/shgetc.o
 
@@ -1267,6 +1272,14 @@ libc += locale/intl.o
 libc += locale/locale.o
 ifeq ($(conf_locale),1)
 libc += locale/locale-data.o
+# LC_NUMERIC in printf, scanf and strtod: OSv's copies of musl's scanners
+# and wide printf, and the OSV_CONF_LOCALE parts of vfprintf.c, strtod.c
+# and strto*_l.c.  With conf_locale=0 none of this is compiled.
+libc += locale/numeric.o
+osv-numeric-users := locale/numeric.o stdio/vfprintf.o stdio/vfwprintf.o stdio/vfscanf.o \
+	stdio/vfwscanf.o internal/osv-floatscan.o internal/osv-intscan.o stdlib/strtod.o \
+	locale/strtod_l.o locale/strtof_l.o locale/strtold_l.o
+$(addprefix $(out)/libc/, $(osv-numeric-users)): CFLAGS += -DOSV_CONF_LOCALE=1
 $(out)/libc/locale/locale.o: CXXFLAGS += -DOSV_CONF_LOCALE=1
 $(out)/libc/locale/locale-data.o: CXXFLAGS += -std=gnu++17
 # A loaded locale's LC_CTYPE tables (wide classes, maps, widths; byte tables
@@ -1800,11 +1813,19 @@ musl += stdio/vasprintf.o
 libc += stdio/vdprintf.o
 libc += stdio/vfprintf.o
 $(out)/libc/stdio/vfprintf.o: COMMON += -Wno-maybe-uninitialized
+ifeq ($(conf_locale),1)
+libc += stdio/vfscanf.o
+$(out)/libc/stdio/vfscanf.o: COMMON += -Wno-maybe-uninitialized
+libc += stdio/vfwprintf.o
+libc += stdio/vfwscanf.o
+$(out)/libc/stdio/vfwscanf.o: COMMON += -Wno-maybe-uninitialized
+else
 musl += stdio/vfscanf.o
 $(out)/musl/src/stdio/vfscanf.o: COMMON += -Wno-maybe-uninitialized
 musl += stdio/vfwprintf.o
 musl += stdio/vfwscanf.o
 $(out)/musl/src/stdio/vfwscanf.o: COMMON += -Wno-maybe-uninitialized
+endif
 musl += stdio/vprintf.o
 musl += stdio/vscanf.o
 libc += stdio/vsnprintf.o
