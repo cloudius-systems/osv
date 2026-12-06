@@ -281,6 +281,7 @@ tests += tst-locale-ctype.so
 tests += misc-ctype-dump.so
 tests += tst-mmap-cow.so
 tests += tst-locale-data.so
+tests += tst-locale-numeric.so
 tests += misc-locale-dump.so
 tests += tst-listen-backlog.so
 tests += tst-listen-close-queued.so
@@ -317,6 +318,7 @@ conf_locale ?= 0
 # results with the C locale's range (tr_TR's toupper('i') is 'i').
 $(out)/tests/tst-locale-data.o: CXXFLAGS += -std=gnu++17 -DOSV_CONF_LOCALE=$(conf_locale) \
 	-fno-builtin-toupper -fno-builtin-tolower
+$(out)/tests/tst-locale-numeric.o: CXXFLAGS += -std=gnu++17 -DOSV_CONF_LOCALE=$(conf_locale)
 ifeq ($(conf_locale),1)
 locale-test-data := $(out)/tests/locale-data
 locale-test-stamp := $(locale-test-data)/.stamp
