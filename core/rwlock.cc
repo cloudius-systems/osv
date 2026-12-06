@@ -151,9 +151,11 @@ void rwlock::runlock()
         //Wake the _wmtx owner - pending writer - if not null
         auto pending_writer = _wmtx.get_owner();
         if (pending_writer) {
-            //Synchronize with pending writer by setting _writer_wait to false
-            _writer_wait.store(false, std::memory_order_release);
-            pending_writer->wake();
+            //Synchronize with pending writer by setting _writer_wait to false.
+            //Do it inside wake_with(): once the writer sees the false, it may
+            //return from wlock() and its thread may exit, so a plain wake() after
+            //the store could use a thread that no longer exists
+            pending_writer->wake_with([this] { _writer_wait.store(false, std::memory_order_release); });
         }
     }
 }
@@ -270,10 +272,12 @@ void rwlock::wake_pending_readers(unsigned pending_readers)
         //Acquire the lock for reading on behalf of this pending reader by adding (READER_LOCK_INC - 1)
         //and wake its thread
         pending_readers = _readers.fetch_add(READER_LOCK_INC - 1, std::memory_order_acq_rel) & PENDING_READERS_MASK; //lock - pending
+        //Clear the waiter inside wake_with(): once the reader sees the null, it
+        //may return from rlock() and its thread may exit, so a plain wake() after
+        //the store could use a thread that no longer exists
         thread *t = read_waiter->value;
         std::atomic<thread*> *rt = reinterpret_cast<std::atomic<thread*>*>(&read_waiter->value);
-        rt->store(nullptr, std::memory_order_release);
-        t->wake();
+        t->wake_with([rt] { rt->store(nullptr, std::memory_order_release); });
     }
 }
 
