@@ -41,6 +41,11 @@ $(out)/tests/rofs/%.o: $(src)/tests/%.c
 $(out)/%.so: $(out)/%.o
 	$(call quiet, $(CXX) $(CXXFLAGS) $(LDFLAGS) -shared -o $@ $< $(LIBS), LD $*.so)
 
+# Nothing but the program it is loaded in may refer to this library, so it
+# has no DT_NEEDED entry.
+$(out)/tests/lib-namespace-reuse.so: LDFLAGS += -nostdlib
+$(out)/tests/lib-namespace-reuse.so: LIBS =
+
 $(out)/tests/tst-non-fpic.o: CXXFLAGS:=$(subst -fPIC,-fno-pic -mcmodel=large,$(CXXFLAGS))
 # This test deliberately has text relocations, which some linkers (e.g.,
 # Fedora 44's) reject by default.
@@ -242,6 +247,9 @@ internal-api-tests := tst-app.so tst-async.so tst-dns-decname.so tst-bsd-evh.so 
 internal-api-tests += tst-vfs-mount-pins.so
 tests += tst-vfs-remote.so
 internal-api-tests += tst-vfs-remote.so
+tests += tst-namespace-reuse.so
+tests += lib-namespace-reuse.so
+internal-api-tests += tst-namespace-reuse.so
 
 ifeq ($(arch),x64)
 tests += tst-x64-unhandled-vector.so
