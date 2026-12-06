@@ -1,0 +1,54 @@
+Stop at the maximum depth when an extent insert grows the tree
+
+From osvunikernel/lwext4 pull request #2, commit
+383bb55b7fb456d0c8b49b8966e27d58840d38b0 ("ext4_extent: stop at the
+maximum depth when an insert grows the tree"), library part only (its
+test is not carried); not in gkostka/lwext4 when this was written.
+
+ext4_ext_insert_extent() grows a full tree with ext4_ext_grow_indepth()
+and then looks the block up again with ext4_find_extent().  With 0001's
+depth check, that lookup refuses a tree deeper than
+EXT4_EXTENT_MAX_DEPTH, and on failure it frees the path and clears
+*ppath; ext4_ext_insert_extent() kept its own copy of the pointer and
+released the freed path again (a heap-use-after-free).  An image whose
+depth-5 extent tree is full at every level reaches it with a write into
+a hole.  ext4_ext_grow_indepth() now refuses to grow a tree that is
+already at the maximum depth, before it allocates the new block, and
+ext4_ext_insert_extent() takes the path from *ppath before it checks
+the lookup's result.
+
+Not fixed here: a write into an unwritten extent of such a tree reaches
+the same refusal through ext4_ext_split_extent_at(), which restores the
+shortened extent through the path the failed insert released.
+
+Applies after 0006.
+
+diff --git a/src/ext4_extent.c b/src/ext4_extent.c
+index a6bee80..48c9aa2 100644
+--- a/src/ext4_extent.c
++++ b/src/ext4_extent.c
+@@ -1396,6 +1396,10 @@ static int ext4_ext_grow_indepth(struct ext4_inode_ref *inode_ref,
+ 	ext4_fsblk_t newblock, goal = 0;
+ 	int err = EOK;
+ 
++	/* A new level would make a tree ext4_ext_check() refuses. */
++	if (ext_depth(inode_ref->inode) >= EXT4_EXTENT_MAX_DEPTH)
++		return EIO;
++
+ 	/* Try to prepend new index to old one */
+ 	if (ext_depth(inode_ref->inode))
+ 		goal = ext4_idx_pblock(
+@@ -1490,10 +1494,12 @@ again:
+ 
+ 			ret = ext4_find_extent(
+ 			    inode_ref, to_le32(newext->first_block), ppath, 0);
++			/* On failure ext4_find_extent() has freed the path and
++			 * cleared *ppath. */
++			path = *ppath;
+ 			if (ret != EOK)
+ 				goto out;
+ 
+-			path = *ppath;
+ 			/*
+ 			 * After growing the tree, there should be free space in
+ 			 * the only child node of the root.
