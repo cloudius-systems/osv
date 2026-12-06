@@ -1656,7 +1656,7 @@ TRACEPOINT(trace_mmu_vm_fault_ret, "addr=%p, error_code=%x", uintptr_t, unsigned
 TRACEPOINT(trace_mmu_vm_stack_fault, "thread=%d, addr=%p, page_no=%d", unsigned int, uintptr_t, unsigned int);
 #endif
 
-static void vm_sigsegv(uintptr_t addr, exception_frame* ef)
+static void vm_sigsegv(uintptr_t addr, int code, exception_frame* ef)
 {
     void *pc = ef->get_pc();
     if (pc >= text_start && pc < text_end) {
@@ -1664,19 +1664,20 @@ static void vm_sigsegv(uintptr_t addr, exception_frame* ef)
         dump_registers(ef);
         abort();
     }
-    osv::handle_mmap_fault(addr, SIGSEGV, ef);
+    osv::handle_mmap_fault(addr, SIGSEGV, code, ef);
 }
 
 static void vm_sigbus(uintptr_t addr, exception_frame* ef)
 {
-    osv::handle_mmap_fault(addr, SIGBUS, ef);
+    osv::handle_mmap_fault(addr, SIGBUS, BUS_ADRERR, ef);
 }
 
 void vm_fault(uintptr_t addr, exception_frame* ef)
 {
     trace_mmu_vm_fault(addr, ef->get_error());
     if (fast_sigsegv_check(addr, ef)) {
-        vm_sigsegv(addr, ef);
+        // The page is mapped, but doesn't allow the access.
+        vm_sigsegv(addr, SEGV_ACCERR, ef);
         trace_mmu_vm_fault_sigsegv(addr, ef->get_error(), "fast");
         return;
     }
@@ -1688,11 +1689,14 @@ void vm_fault(uintptr_t addr, exception_frame* ef)
             ((u64)(stack.begin + stack.size - addr)) / 4096);
     }
 #endif
+    // The signal reports the faulting address itself, as on Linux.
+    uintptr_t fault_addr = addr;
     addr = align_down(addr, mmu::page_size);
     WITH_LOCK(vma_list_mutex.for_read()) {
         auto vma = find_intersecting_vma(addr);
         if (vma == vma_list.end() || access_fault(*vma, ef->get_error())) {
-            vm_sigsegv(addr, ef);
+            vm_sigsegv(fault_addr,
+                vma == vma_list.end() ? SEGV_MAPERR : SEGV_ACCERR, ef);
             trace_mmu_vm_fault_sigsegv(addr, ef->get_error(), "slow");
             return;
         }
