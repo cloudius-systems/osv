@@ -672,10 +672,15 @@ relocked:
 	/*
 	 * The TCPCB may no longer exist if the connection is winding
 	 * down or it is in the CLOSED state.  Either way we drop the
-	 * segment and send an appropriate response.
+	 * segment and send an appropriate response.  The same goes for an
+	 * inpcb that tcp_close() dropped while we waited for its lock: a
+	 * closed listener keeps its LISTEN state, and passing a segment on
+	 * to it would reach sonewconn(), which takes the accept lock while
+	 * we hold the listener's lock, the reverse of soclose()'s order.
 	 */
 	tp = intotcpcb(inp);
-	if (tp == NULL || tp->get_state() == TCPS_CLOSED) {
+	if (tp == NULL || tp->get_state() == TCPS_CLOSED ||
+	    (inp->inp_flags & INP_DROPPED)) {
 		rstreason = BANDLIM_RST_CLOSEDPORT;
 		goto dropwithreset;
 	}
