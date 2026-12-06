@@ -171,4 +171,49 @@ BOOST_AUTO_TEST_CASE(test_waitqueue_linked_list_3)
     BOOST_REQUIRE(wq.empty());
 }
 
+// A mutex whose count of holders and pending lockers the test can read.
+struct counted_mutex : public mutex {
+    int count_now() const { return count.load(); }
+};
+
+// Check that waking a waitqueue waiter that is already asleep in lock() of
+// the waitqueue's mutex - here, re-taking it after its timer expired - leaves
+// the mutex uncontended once both threads unlock it. "Wait morphing" in
+// wake_one() tries to queue the waiter on the mutex, finds it there already,
+// and must not count it a second time.
+BOOST_AUTO_TEST_CASE(test_waitqueue_wake_waiter_blocked_on_mutex)
+{
+    waitqueue wq;
+    counted_mutex mtx;
+    std::unique_ptr<sched::thread> waiter(sched::thread::make([&] {
+        sched::timer tmr(*sched::thread::current());
+        WITH_LOCK(mtx) {
+            tmr.set(100_ms);
+            // Pass the mutex as a mutex: a derived type would pick the
+            // overload that treats it as just another waitable.
+            sched::thread::wait_for(static_cast<mutex&>(mtx), wq, tmr);
+        }
+    }));
+    waiter->start();
+    // Take the mutex once the waiter waits on the waitqueue.
+    while (true) {
+        mtx.lock();
+        if (!wq.empty()) {
+            break;
+        }
+        mtx.unlock();
+        sched::thread::sleep(1_ms);
+    }
+    // Hold it until the waiter's timer expires and the waiter sleeps in lock().
+    while (mtx.count_now() != 2 ||
+           waiter->get_status() != sched::thread::status::waiting) {
+        sched::thread::sleep(1_ms);
+    }
+    wq.wake_one(mtx);
+    mtx.unlock();
+    waiter->join();
+    // Check that no lock() or queued waiter is still counted.
+    BOOST_REQUIRE_EQUAL(mtx.count_now(), 0);
+}
+
 OSV_ELF_MLOCK_OBJECT();

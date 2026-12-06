@@ -143,14 +143,17 @@ bool mutex::send_lock_unless_already_waiting(wait_record *wr)
 {
     trace_mutex_send_lock(this, wr);
     assert(owned());
-    // count could not have been zero, so no need to test for it
-    count.fetch_add(1, std::memory_order_acquire);
-
     for (auto& x : waitqueue) {
         if (wr->thread() == x.thread()) {
             return false;
         }
     }
+    // Count the wait record only if we queue it: nothing would undo an
+    // increment without a queued record, and the mutex would never take the
+    // uncontended path again. We hold the lock, so no unlock() can run
+    // between the increment and the push, and count could not have been
+    // zero, so no need to test for it.
+    count.fetch_add(1, std::memory_order_acquire);
     // Queue the wait record, to be woken by an eventual unlock().
     waitqueue.push(wr);
 
