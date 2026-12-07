@@ -15,6 +15,7 @@
 #include <signal.h>
 #include <assert.h>
 #include <setjmp.h>
+#include <string.h>
 #include <math.h>
 
 #include <iostream>
@@ -73,6 +74,54 @@ bool sig_check(Func f, int sig) {
     return false;
 }
 
+#ifdef __x86_64__
+// divide_by_zero() divides by zero at the instruction labeled
+// divide_by_zero_insn, so a test can check the address SIGFPE reports.
+extern "C" void divide_by_zero();
+extern "C" char divide_by_zero_insn[];
+asm(".pushsection .text\n"
+    ".globl divide_by_zero\n"
+    ".type divide_by_zero, @function\n"
+    "divide_by_zero:\n"
+    "    movl $1, %eax\n"
+    "    xorl %edx, %edx\n"
+    "    xorl %ecx, %ecx\n"
+    ".globl divide_by_zero_insn\n"
+    "divide_by_zero_insn:\n"
+    "    divl %ecx\n"
+    "    ret\n"
+    ".size divide_by_zero, . - divide_by_zero\n"
+    ".popsection\n");
+
+static siginfo_t fpe_info;
+
+// Check that the siginfo of the SIGFPE of an integer division by zero is
+// complete: si_code FPE_INTDIV, si_addr the address of the dividing
+// instruction, and si_errno 0.
+static void test_intdiv_siginfo()
+{
+    struct sigaction sa = {}, old;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_sigaction = [] (int, siginfo_t *si, void *) {
+        fpe_info = *si;
+        siglongjmp(env, 1);
+    };
+    assert(sigaction(SIGFPE, &sa, &old) == 0);
+    memset(&fpe_info, 0, sizeof(fpe_info));
+    bool faulted = sigsetjmp(env, 1);
+    if (!faulted) {
+        divide_by_zero();
+    }
+    assert(sigaction(SIGFPE, &old, NULL) == 0);
+    expect(faulted, true);
+    expect(fpe_info.si_signo, SIGFPE);
+    expect(fpe_info.si_code, (int)FPE_INTDIV);
+    expect(fpe_info.si_addr, (void*)divide_by_zero_insn);
+    expect(fpe_info.si_errno, 0);
+}
+#endif
+
 int zero_i() {
     return 0;
 }
@@ -92,6 +141,7 @@ int main(int argc, char **argv)
     // directly.
     //expect(sig_check([] { printf("%d\n", 1 / zero_i()); }, SIGFPE), true);
     expect(sig_check([] { asm("movl $1,%eax; movl $0,%ebx; movl $0, %edx; divl %ebx;"); }, SIGFPE), true);
+    test_intdiv_siginfo();
 #endif
 
     // While, continuing the irony, by default a floating-point division by

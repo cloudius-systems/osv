@@ -73,6 +73,7 @@ public:
     uintptr_t size() const;
     unsigned perm() const;
     unsigned flags() const;
+    // Handle a page fault at addr, the address that faulted (not aligned).
     virtual void fault(uintptr_t addr, exception_frame *ef);
     virtual void split(uintptr_t edge) = 0;
     virtual error sync(uintptr_t start, uintptr_t end) = 0;
