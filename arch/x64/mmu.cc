@@ -83,16 +83,36 @@ void flush_tlb_all()
     std::lock_guard<mutex> guard(tlb_flush_mutex);
     tlb_flush_waiter.reset(*sched::thread::current());
     int count;
+    // When an application thread flushes, a CPU running its idle thread
+    // need not flush its TLB at once: it is marked, and flushes before it
+    // switches to another thread or takes in a migrating one (see
+    // cpu::handle_incoming_wakeups()), so this avoids waking idle CPUs.
+    // Every other CPU must flush now, even one that runs a kernel thread:
+    // kernel threads do access application memory - netisr, for example,
+    // wakes threads through the wait records they keep on their stacks,
+    // which are mmap()ed - and must not see it through a stale translation.
     if (sched::thread::current()->is_app()) {
+        auto me = sched::cpu::current();
+        // First mark every other cpu, and only after a full barrier check
+        // which of them run their idle thread. With the store and exchange in
+        // reschedule_from_interrupt(), this ensures that either we see that
+        // the cpu left its idle thread, or it sees our mark and flushes;
+        // otherwise (on x86, a store can be delayed past a later load) the
+        // cpu could run a thread without having flushed its TLB. One barrier
+        // for all cpus costs less than a locked store to each one.
+        for (auto c : sched::cpus) {
+            if (c != me) {
+                c->lazy_flush_tlb.store(true, std::memory_order_relaxed);
+            }
+        }
+        std::atomic_thread_fence(std::memory_order_seq_cst);
         ipis.clear();
         std::copy_if(sched::cpus.begin(), sched::cpus.end(), std::back_inserter(ipis),
-                [](sched::cpu* c) {
-            if (c == sched::cpu::current()) {
+                [me](sched::cpu* c) {
+            if (c == me) {
                 return false;
             }
-
-            c->lazy_flush_tlb.store(true, std::memory_order_relaxed);
-            if (!c->app_thread.load(std::memory_order_seq_cst)) {
+            if (c->running_idle_thread.load(std::memory_order_relaxed)) {
                 return false;
             }
             if (!c->lazy_flush_tlb.exchange(false, std::memory_order_relaxed)) {

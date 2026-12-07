@@ -160,6 +160,7 @@ tests := tst-iovcnt-guard.so tst-pthread.so misc-ramdisk.so tst-vblk.so tst-blk-
 	misc-bsd-callout.so tst-bsd-kthread.so tst-bsd-taskqueue.so \
 	tst-fpu.so tst-preempt.so tst-tracepoint.so tst-hub.so \
 	misc-console.so misc-leak.so misc-readbench.so misc-mmap-anon-perf.so \
+	misc-munmap-perf.so \
 	misc-balloon.so \
 	tst-mmap-file.so misc-mmap-big-file.so tst-mmap.so tst-huge.so \
 	tst-pthread-timedlock.so \
@@ -240,8 +241,11 @@ internal-api-tests := tst-app.so tst-async.so tst-dns-decname.so tst-bsd-evh.so 
 	tst-threadcomplete.so tst-tracepoint.so tst-unordered-ring-mpsc.so \
 	tst-vfs.so tst-wait-for.so tst-without-namespace.so
 internal-api-tests += tst-vfs-mount-pins.so
+internal-api-tests += misc-munmap-perf.so
 tests += tst-vfs-remote.so
 internal-api-tests += tst-vfs-remote.so
+tests += tst-tlb-flush-kernel-thread.so
+internal-api-tests += tst-tlb-flush-kernel-thread.so
 
 ifeq ($(arch),x64)
 tests += tst-x64-unhandled-vector.so

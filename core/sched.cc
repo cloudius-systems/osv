@@ -413,8 +413,9 @@ void cpu::reschedule_from_interrupt(bool called_from_yield,
         }
     }
 
-    if (app_thread.load(std::memory_order_relaxed) != n->_app) { // don't write into a cache line if it can be avoided
-        app_thread.store(n->_app, std::memory_order_relaxed);
+    bool idle = n == idle_thread;
+    if (running_idle_thread.load(std::memory_order_relaxed) != idle) { // don't write into a cache line if it can be avoided
+        running_idle_thread.store(idle, std::memory_order_seq_cst);
     }
     if (lazy_flush_tlb.exchange(false, std::memory_order_seq_cst)) {
         mmu::flush_tlb_local();
@@ -550,6 +551,19 @@ void cpu::handle_incoming_wakeups()
     cpu_set queues_with_wakes{incoming_wakeups_mask.fetch_clear()};
     if (!queues_with_wakes) {
         return;
+    }
+    // The idle thread may run with a deferred TLB flush (see
+    // flush_tlb_all()), but resume_timers() below touches the timers of the
+    // threads coming to this CPU, which may be on their stacks - in memory
+    // that may have been mapped again since this CPU last flushed its TLB.
+    // Every wakeup, even from this CPU, comes through here, so check the
+    // flag before paying for the exchange. A relaxed load is enough: if a
+    // flush is needed, its munmap() happened before the memory was mapped
+    // again and before a thread using it was queued here, and the
+    // fetch_clear() above synchronizes with that queueing.
+    if (lazy_flush_tlb.load(std::memory_order_relaxed) &&
+            lazy_flush_tlb.exchange(false, std::memory_order_seq_cst)) {
+        mmu::flush_tlb_local();
     }
     for (auto i : queues_with_wakes) {
         irq_save_lock_type irq_lock;
