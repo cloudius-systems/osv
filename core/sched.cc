@@ -415,7 +415,7 @@ void cpu::reschedule_from_interrupt(bool called_from_yield,
 
     bool idle = n == idle_thread;
     if (running_idle_thread.load(std::memory_order_relaxed) != idle) { // don't write into a cache line if it can be avoided
-        running_idle_thread.store(idle, std::memory_order_relaxed);
+        running_idle_thread.store(idle, std::memory_order_seq_cst);
     }
     if (lazy_flush_tlb.exchange(false, std::memory_order_seq_cst)) {
         mmu::flush_tlb_local();
