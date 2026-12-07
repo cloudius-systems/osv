@@ -165,6 +165,12 @@ LFS64(open);
 
 static int vfs_fun_at(int dirfd, const char *pathname, std::function<int(const char *)> fun)
 {
+    // As on Linux, an empty path names no file, not dirfd itself. A caller
+    // that supports AT_EMPTY_PATH must handle that case before calling us.
+    if (pathname && !pathname[0]) {
+        errno = ENOENT;
+        return -1;
+    }
     struct file *fp;
     int error = fget(dirfd, &fp);
     if (error) {
@@ -765,6 +771,15 @@ int __fxstatat(int ver, int dirfd, const char *pathname, struct stat *st,
         return -1;
     }
 
+    // If AT_EMPTY_PATH and pathname is an empty string, fstatat() operates on
+    // dirfd itself, and in that case it doesn't have to be a directory. With
+    // AT_FDCWD, that is the current directory.
+    if ((flags & AT_EMPTY_PATH) && !pathname[0]) {
+        if (dirfd == AT_FDCWD) {
+            return stat(".", st);
+        }
+        return fstat(dirfd, st);
+    }
     if (pathname[0] == '/' || dirfd == AT_FDCWD) {
         if (flags & AT_SYMLINK_NOFOLLOW) {
             return lstat(pathname, st);
@@ -772,11 +787,6 @@ int __fxstatat(int ver, int dirfd, const char *pathname, struct stat *st,
         else {
             return stat(pathname, st);
         }
-    }
-    // If AT_EMPTY_PATH and pathname is an empty string, fstatat() operates on
-    // dirfd itself, and in that case it doesn't have to be a directory.
-    if ((flags & AT_EMPTY_PATH) && !pathname[0]) {
-        return fstat(dirfd, st);
     }
 
     return vfs_fun_at(dirfd, pathname, [flags,st](const char *absolute_path) {
@@ -2010,6 +2020,17 @@ int access(const char *pathname, int mode)
 OSV_LIBC_API
 int faccessat(int dirfd, const char *pathname, int mode, int flags)
 {
+    // If AT_EMPTY_PATH and pathname is an empty string, faccessat() checks
+    // dirfd itself, which doesn't have to be a directory. With AT_FDCWD,
+    // that is the current directory.
+    if ((flags & AT_EMPTY_PATH) && pathname && !pathname[0]) {
+        if (dirfd == AT_FDCWD) {
+            return access(".", mode);
+        }
+        return vfs_fun_at(dirfd, nullptr, [mode](const char *path) {
+            return access(path, mode);
+        });
+    }
     if (flags & AT_SYMLINK_NOFOLLOW) {
         // Check the symlink itself rather than its target. A symlink's own
         // mode bits are permissive (0777), so once lstat confirms the entry
