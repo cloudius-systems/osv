@@ -83,6 +83,14 @@ void flush_tlb_all()
     std::lock_guard<mutex> guard(tlb_flush_mutex);
     tlb_flush_waiter.reset(*sched::thread::current());
     int count;
+    // When an application thread flushes, a CPU running its idle thread
+    // need not flush its TLB at once: it is marked, and flushes before it
+    // switches to another thread or takes in a migrating one (see
+    // cpu::handle_incoming_wakeups()), so this avoids waking idle CPUs.
+    // Every other CPU must flush now, even one that runs a kernel thread:
+    // kernel threads do access application memory - netisr, for example,
+    // wakes threads through the wait records they keep on their stacks,
+    // which are mmap()ed - and must not see it through a stale translation.
     if (sched::thread::current()->is_app()) {
         ipis.clear();
         std::copy_if(sched::cpus.begin(), sched::cpus.end(), std::back_inserter(ipis),
@@ -92,7 +100,7 @@ void flush_tlb_all()
             }
 
             c->lazy_flush_tlb.store(true, std::memory_order_relaxed);
-            if (!c->app_thread.load(std::memory_order_seq_cst)) {
+            if (c->running_idle_thread.load(std::memory_order_seq_cst)) {
                 return false;
             }
             if (!c->lazy_flush_tlb.exchange(false, std::memory_order_relaxed)) {

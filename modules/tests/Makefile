@@ -244,6 +244,8 @@ internal-api-tests += tst-vfs-mount-pins.so
 internal-api-tests += misc-munmap-perf.so
 tests += tst-vfs-remote.so
 internal-api-tests += tst-vfs-remote.so
+tests += tst-tlb-flush-kernel-thread.so
+internal-api-tests += tst-tlb-flush-kernel-thread.so
 
 ifeq ($(arch),x64)
 tests += tst-x64-unhandled-vector.so
