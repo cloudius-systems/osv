@@ -1072,6 +1072,10 @@ sys_symlink(const char *oldpath, const char *newpath)
 	if (oldpath == nullptr || newpath == nullptr) {
 		return (EFAULT);
 	}
+	/* As on Linux, a symbolic link can't have an empty target. */
+	if (oldpath[0] == '\0') {
+		return (ENOENT);
+	}
 
 	DPRINTF(VFSDB_SYSCALL, ("sys_link: oldpath=%s newpath=%s\n",
 				oldpath, newpath));

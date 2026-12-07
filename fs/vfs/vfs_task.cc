@@ -149,6 +149,10 @@ task_conv(struct task *t, const char *cpath, int acc, char *full)
 	if (cpath == nullptr) {
 		return (EFAULT);
 	}
+	/* As on Linux, an empty path names no file, not the cwd. */
+	if (cpath[0] == '\0') {
+		return (ENOENT);
+	}
 
 	rc = path_conv(t->t_cwd, cpath, full);
 	if (rc != 0) {
