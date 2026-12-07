@@ -143,6 +143,35 @@ void arch_setup_free_memory()
             area == mmu::mem_area::page ? "page" : "mempool");
     }
 
+    // RAM outside the kernel's bank, which only the UEFI stub describes:
+    // there the kernel block is a few GB below 4 GB, and the rest
+    // of the machine's memory, most of it above 4 GB, comes from the EFI
+    // memory map.  The temporary phys_mem map covers the first 512 GB.
+    u64 extra_addr[dtb_max_extra_memory];
+    size_t extra_len[dtb_max_extra_memory];
+    int extra = dtb_get_extra_memory(extra_addr, extra_len, dtb_max_extra_memory);
+    size_t extra_total = 0;
+    const u64 map_end = u64(temp_phys_map_gbs) << 30;
+    for (int i = 0; i < extra; i++) {
+        if (extra_addr[i] >= map_end) {
+            debug_early_u64("arch-setup: RAM above 512 GB not used, at ", extra_addr[i]);
+            continue;
+        }
+        if (extra_addr[i] + extra_len[i] > map_end) {
+            debug_early_u64("arch-setup: RAM above 512 GB not used, from ", map_end);
+            extra_len[i] = map_end - extra_addr[i];
+        }
+        mmu::free_initial_memory_range(extra_addr[i], extra_len[i]);
+        for (auto&& area : mmu::identity_mapped_areas) {
+            auto base = reinterpret_cast<void*>(get_mem_area_base(area));
+            mmu::linear_map(base + extra_addr[i], extra_addr[i], extra_len[i],
+                area == mmu::mem_area::main ? "main" :
+                area == mmu::mem_area::page ? "page" : "mempool");
+        }
+        extra_total += extra_len[i];
+    }
+    memory::phys_mem_size += extra_total;
+
     /* linear_map [TTBR0 - boot, DTB and ELF] */
     /* physical memory layout - relative to the 2MB-aligned address PA stored in mmu::mem_addr
        PA +     0x0 - PA + 0x80000: boot
