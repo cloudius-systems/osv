@@ -242,10 +242,10 @@ sys_open(char *path, int flags, mode_t mode, struct file **fpp)
 			vn_unlock(ddp->d_vnode);
 			drele(ddp);
 
-			if (error)
-				return error;
 			if (created)
 				osv_inotify_notify(path, IN_CREATE, 0, 0);
+			if (error)
+				return error;
 			if (!created && (flags & O_EXCL)) {
 				error = EEXIST;
 				goto out_drele;
