@@ -28,5 +28,5 @@
 [submodule "open_zfs"]
 	path = modules/open_zfs/openzfs
 	url = https://github.com/openzfs/zfs.git
-	branch = zfs-2.4.4
+	branch = zfs-2.4.5
 	ignore = dirty
