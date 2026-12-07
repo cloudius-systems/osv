@@ -8,14 +8,19 @@
 
 #include <sys/types.h>
 
+/* No state is kept between kfpu_begin() and kfpu_end(). */
+typedef struct kfpu_ctx {
+	char kfpu_unused;
+} kfpu_ctx_t;
+
 /*
  * On OSv, SIMD (SSE/AVX) is always available since we run bare-metal
  * on x86_64 and don't need to worry about kernel FPU save/restore
  * (OSv is a unikernel, no user/kernel boundary).
  */
 #define	kfpu_allowed()		1
-#define	kfpu_begin()		do { } while (0)
-#define	kfpu_end()		do { } while (0)
+#define	kfpu_begin(ctx)		((void) (ctx))
+#define	kfpu_end(ctx)		((void) (ctx))
 #define	kfpu_init()		(0)
 #define	kfpu_fini()		do { } while (0)
 
