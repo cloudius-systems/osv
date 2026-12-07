@@ -17,6 +17,7 @@
 #include <osv/mempool.hh>
 #include <osv/mmu.hh>
 
+#include <algorithm>
 #include <string>
 #include <string.h>
 #include <map>
@@ -105,10 +106,13 @@ struct driver blk_driver = {
 bool blk::ack_irq()
 {
     auto isr = _dev.read_and_ack_isr();
-    auto queue = get_virt_queue(0);
 
     if (isr) {
-        queue->disable_interrupts();
+        // A shared interrupt does not say which queue completed, and every
+        // queue's thread is woken, so quiet all of them until they drain.
+        for (int qid = 0; qid < _num_queues; qid++) {
+            get_virt_queue(qid)->disable_interrupts();
+        }
         return true;
     } else {
         return false;
@@ -132,10 +136,12 @@ blk::blk(virtio_device& virtio_dev)
 
     // read_config() recorded the device's advertised num_queues, but
     // probe_virt_queues() determines how many virtqueues actually exist and
-    // stores that in the base class _num_queues.  Use the probed count as the
-    // authoritative value so make_request()/req_done() never index a queue the
-    // base class did not set up.
-    _num_queues = virtio_driver::_num_queues;
+    // stores that in the base class _num_queues.  Use the minimum of the probed
+    // count and the number of CPUs as the authoritative value, so that
+    // make_request()/req_done() never index a queue the base class did not set
+    // up.  There is no point in more queues than CPUs: make_request() picks the
+    // queue by CPU, so it would never submit to the extra ones.
+    _num_queues = std::min<u32>(virtio_driver::_num_queues, sched::cpus.size());
 
     // Cap the number of queues we arm with an interrupt against the shared
     // MSI-X vector budget.  Each queue uses one vector, and the x86-64 IDT has
@@ -151,47 +157,71 @@ blk::blk(virtio_device& virtio_dev)
         _num_queues = granted;
     }
 
-    // Resize per-queue lock vector now that _num_queues is known.
+    // Resize per-queue lock vector and create as many threads
+    // now that _num_queues is known.
     _queue_locks = std::vector<mutex>(_num_queues);
+    auto threads = std::vector<sched::thread*>(_num_queues);
 
     // Enable indirect descriptors on every queue so large multi-segment
     // requests use a single descriptor entry on whichever queue
     // make_request() selects.
+    bool multi_queue = _num_queues > 1;
     for (int qid = 0; qid < _num_queues; qid++) {
         get_virt_queue(qid)->set_use_indirect(true);
+        auto attr = sched::thread::attr()
+            .name("virtio-blk" + std::to_string(_id) + (multi_queue ? "q" + std::to_string(qid) : ""))
+            // 256 KB, the ZFS kthread convention (bsd/porting/kthread.cc):
+            // bio completion runs the filesystem's bio_done callback inline,
+            // and the ZFS path (vdev_disk_bio_done) overruns the default stack.
+            .stack(256 << 10);
+        // Pinning is for locality, not for correctness: make_request() sends
+        // CPU qid's requests to queue qid, so their completions are handled on
+        // the CPU that submitted them (with fewer queues than CPUs, queue qid
+        // also serves CPUs qid + _num_queues, ...), and with MSI-X the queue's
+        // vector follows its thread there.  Unpinned, all threads would start
+        // on the CPU that runs the probe and take every completion there until
+        // the load balancer spreads them.  The thread is created pinned, which
+        // is cheaper than migrating a running one.
+        if (multi_queue) {
+            attr.pin(sched::cpus[qid]);
+        }
+        auto *t = sched::thread::make([this,qid] { this->req_done(qid); }, attr);
+        t->start();
+        threads[qid] = t;
     }
 
-    // One completion thread services all virtqueues: it wakes when any queue's
-    // MSI-X vector fires, then drains every queue.
-    // 256 KB stack (matches the ZFS kthread convention in
-    // bsd/porting/kthread.cc): bio completion runs the filesystem's bio_done
-    // callback inline, and the ZFS path (vdev_disk_bio_done) overruns the
-    // default kernel stack.
-    sched::thread* t = sched::thread::make(
-        [this] { this->req_done(); },
-        sched::thread::attr().name("virtio-blk").stack(256 << 10));
-    t->start();
+    // A shared interrupt (PCI INTx, MMIO) does not say which queue completed,
+    // so its handler wakes every queue's thread.  Each one drains only its
+    // own queue and goes back to sleep if that queue is empty.
+    auto wake_all = [threads] {
+        for (auto* t : threads) {
+            t->wake_with_irq_disabled();
+        }
+    };
 
     // With VIRTIO_BLK_F_MQ, setup_queue() maps queue index i -> MSI-X entry i
     // (1:1), so a completion on queue i raises entry i's interrupt, not queue
     // 0's; register an ISR for every queue's vector or completions on queues
-    // 1..N-1 are never serviced and I/O steered there hangs.  Each ISR disables
-    // its own queue's interrupts and wakes the single completion thread, which
-    // then drains all queues.  (The config-change MSI-X vector is left at
+    // 1..N-1 are never serviced and I/O steered there hangs. Each ISR disables
+    // its own queue's interrupts and wakes its dedicated completion thread, which
+    // then drains the queue. (The config-change MSI-X vector is left at
     // VIRTIO_MSI_NO_VECTOR, as it is for all OSv virtio devices - virtio-blk
     // reads capacity via the config space, not a config-change interrupt.)
     interrupt_factory int_factory;
 #if CONF_drivers_pci
-    int_factory.register_msi_bindings = [this, t](interrupt_manager &msi) {
+    int_factory.register_msi_bindings = [this, threads](interrupt_manager &msi) {
         std::vector<msix_binding> bindings;
         bindings.reserve(_num_queues);
         for (int qid = 0; qid < _num_queues; qid++) {
+            // Use a dedicated thread to be woken up when
+            // an interrupt for the relevant queue is delivered
             auto* q = get_virt_queue(qid);
+            auto* t = threads[qid];
             bindings.push_back({ (unsigned)qid, [q] { q->disable_interrupts(); }, t });
         }
         // easy_register() needs one MSI-X vector per binding; if the device
         // advertised more queues than it has MSI-X entries it returns false
-        // having registered NONE, which would silently hang all I/O.  Fail
+        // having registered NONE, which would silently hang all I/O. Fail
         // loudly at probe instead - a device that negotiates F_MQ is expected
         // to expose at least num_queues (+1 config) vectors.
         if (!msi.easy_register(bindings)) {
@@ -201,28 +231,28 @@ blk::blk(virtio_device& virtio_dev)
         }
     };
 
-    int_factory.create_pci_interrupt = [this,t](pci::device &pci_dev) {
+    int_factory.create_pci_interrupt = [this,wake_all](pci::device &pci_dev) {
         return new pci_interrupt(
             pci_dev,
             [=] { return this->ack_irq(); },
-            [=] { t->wake_with_irq_disabled(); });
+            wake_all);
     };
 #endif
 
 #if CONF_drivers_mmio
 #ifdef __aarch64__
-    int_factory.create_spi_edge_interrupt = [this,t]() {
+    int_factory.create_spi_edge_interrupt = [this,wake_all]() {
         return new spi_interrupt(
             gic::irq_type::IRQ_TYPE_EDGE,
             _dev.get_irq(),
             [=] { return this->ack_irq(); },
-            [=] { t->wake_with_irq_disabled(); });
+            wake_all);
     };
 #else
-    int_factory.create_gsi_edge_interrupt = [this,t]() {
+    int_factory.create_gsi_edge_interrupt = [this,wake_all]() {
         return new gsi_edge_interrupt(
             _dev.get_irq(),
-            [=] { if (this->ack_irq()) t->wake_with_irq_disabled(); });
+            [=] { if (this->ack_irq()) wake_all(); });
     };
 #endif
 #endif
@@ -243,7 +273,8 @@ blk::blk(virtio_device& virtio_dev)
     dev->max_io_size = _config.seg_max ? (_config.seg_max - 1) * mmu::page_size : UINT_MAX;
     read_partition_table(dev);
 
-    debugf("virtio-blk: Add blk device instances %d as %s, devsize=%lld\n", _id, dev_name.c_str(), dev->size);
+    debugf("virtio-blk: Add blk device instances %d as %s with %d queue%s, devsize=%lld\n",
+        _id, dev_name.c_str(), _num_queues, (_num_queues > 1 ? "s" : ""), dev->size);
 }
 
 blk::~blk()
@@ -303,103 +334,51 @@ void blk::read_config()
 }
 
 /*
- * drain_queue() — pull all completed requests off one virtqueue ring.
- * Returns the number of completions processed.
+ * req_done(): the completion thread of one virtqueue.
+ *
+ * With MSI-X each queue has its own interrupt, which wakes this queue's
+ * thread; a shared interrupt wakes every queue's thread.  The thread sleeps
+ * until its queue's used ring is non-empty, then drains it.  No lock is held
+ * while the queue is drained: this thread is the queue's only consumer, and it
+ * races producers in make_request() only on _used_ring_host_head.  It must not
+ * take the queue's submission lock, because a producer sleeps in
+ * add_buf_wait() holding that lock until this thread frees ring space.
  */
-int blk::drain_queue(vring* queue)
+void blk::req_done(int qid)
 {
-    int n = 0;
-    u32 len;
+    auto* queue = get_virt_queue(qid);
     blk_req* req;
 
-    while ((req = static_cast<blk_req*>(queue->get_buf_elem(&len))) != nullptr) {
-        if (req->bio) {
-            switch (req->res.status) {
-            case VIRTIO_BLK_S_OK:
-                trace_virtio_blk_req_ok(req->bio, req->hdr.sector,
-                                        req->bio->bio_bcount, req->hdr.type);
-                biodone(req->bio, true);
-                break;
-            case VIRTIO_BLK_S_UNSUPP:
-                trace_virtio_blk_req_unsupp(req->bio, req->hdr.sector,
-                                            req->bio->bio_bcount, req->hdr.type);
-                biodone(req->bio, false);
-                break;
-            default:
-                trace_virtio_blk_req_err(req->bio, req->hdr.sector,
-                                         req->bio->bio_bcount, req->hdr.type);
-                biodone(req->bio, false);
-                break;
-            }
-        }
-        delete req;
-        queue->get_buf_finalize();
-        n++;
-    }
-    return n;
-}
-
-/*
- * req_done() — single completion thread for all virtqueues.
- *
- * virtio-blk uses one shared interrupt, so a completion landing on any queue
- * wakes this thread.  It sleeps until at least one queue's used ring is
- * non-empty, then drains every queue.  Each queue's lock is held only while
- * that queue is drained, so make_request() on other CPUs/queues can proceed
- * concurrently.
- */
-bool blk::any_queue_not_empty()
-{
-    for (int q = 0; q < _num_queues; q++) {
-        auto* ring = get_virt_queue(q);
-        if (ring->used_ring_not_empty()) {
-            ring->disable_interrupts();
-            return true;
-        }
-    }
-    // Nothing pending: re-arm interrupts on every queue, then re-check to
-    // close the race where a completion arrives between the loop above and
-    // enabling interrupts here.
-    for (int q = 0; q < _num_queues; q++) {
-        get_virt_queue(q)->enable_interrupts();
-    }
-    for (int q = 0; q < _num_queues; q++) {
-        auto* ring = get_virt_queue(q);
-        if (ring->used_ring_not_empty()) {
-            ring->disable_interrupts();
-            return true;
-        }
-    }
-    return false;
-}
-
-void blk::req_done()
-{
     while (1) {
-        sched::thread::wait_until([this] { return this->any_queue_not_empty(); });
+
+        virtio_driver::wait_for_queue(queue, &vring::used_ring_not_empty);
         trace_virtio_blk_wake();
 
-        for (int q = 0; q < _num_queues; q++) {
-            // Do NOT take _queue_locks[q] here.  make_request() holds that lock
-            // across vring::add_buf_wait(), which SLEEPS when the ring is full
-            // waiting for this completion thread to advance _used_ring_host_head
-            // (via get_buf_finalize) so the producer can GC descriptors and make
-            // room.  If we grabbed the same lock we would block on the sleeping
-            // producer while it waits on us -> permanent deadlock (seen ~1-in-3
-            // under heavy ZFS checkpoint write load at -smp1: z_wr_iss stuck in
-            // add_buf_wait holding the queue lock, virtio-blk req_done stuck on
-            // that lock, disk progress = 0 forever).  The
-            // completion drain is a single-consumer path (only this one req_done
-            // thread runs it) and races the producer's get_buf_gc only on the
-            // u16 _used_ring_host_head counter -- the same lock-free
-            // producer/consumer split the original single-queue driver used
-            // before per-queue submission locks were added.  The per-queue lock
-            // still serialises concurrent make_request producers; it must not
-            // gate completions.
-            auto* q_ring = get_virt_queue(q);
-            drain_queue(q_ring);
-            q_ring->wakeup_waiter();
+        u32 len;
+        while ((req = static_cast<blk_req*>(queue->get_buf_elem(&len))) != nullptr) {
+            if (req->bio) {
+                switch (req->res.status) {
+                case VIRTIO_BLK_S_OK:
+                    trace_virtio_blk_req_ok(req->bio, req->hdr.sector, req->bio->bio_bcount, req->hdr.type);
+                    biodone(req->bio, true);
+                    break;
+                case VIRTIO_BLK_S_UNSUPP:
+                    trace_virtio_blk_req_unsupp(req->bio, req->hdr.sector, req->bio->bio_bcount, req->hdr.type);
+                    biodone(req->bio, false);
+                    break;
+                default:
+                    trace_virtio_blk_req_err(req->bio, req->hdr.sector, req->bio->bio_bcount, req->hdr.type);
+                    biodone(req->bio, false);
+                    break;
+                }
+            }
+
+            delete req;
+            queue->get_buf_finalize();
         }
+
+        // wake up the requesting thread in case the ring was full before
+        queue->wakeup_waiter();
     }
 }
 
