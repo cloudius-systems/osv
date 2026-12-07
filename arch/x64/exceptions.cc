@@ -324,17 +324,21 @@ extern "C" void divide_error(exception_frame *ef);
 void divide_error(exception_frame *ef)
 {
     sched::exception_guard g;
-    siginfo_t si;
+    siginfo_t si = {};
     si.si_signo = SIGFPE;
     si.si_code = FPE_INTDIV;
+    // As on Linux, report the address of the instruction that faulted.
+    si.si_addr = ef->get_pc();
     osv::generate_signal(si, ef);
 }
 
 extern "C" void simd_exception(exception_frame *ef)
 {
     sched::exception_guard g;
-    siginfo_t si;
+    siginfo_t si = {};
     si.si_signo = SIGFPE;
+    // As on Linux, report the address of the instruction that faulted.
+    si.si_addr = ef->get_pc();
     // FIXME: set si_code to one of FPE_FLTDIV, FPE_FLTOVF, FPE_FLTUND,
     // FPE_FLTRES, FPE_FLTINV or FPE_FLTSUB according to the exception
     // information in MXCSR. It is not a bitmask. See sigaction(2).
