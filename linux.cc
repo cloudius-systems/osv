@@ -204,21 +204,23 @@ static long get_mempolicy(int *policy, unsigned long *nmask,
             errno = EOPNOTSUPP;
             return -1;
         }
-    } else {
-        // No safe VMA/page query yet. Never translate or dereference addr.
-        if (flags & MPOL_F_ADDR) {
+    } else if (flags & MPOL_F_ADDR) {
+        // With one node, every page is on node 0 and no address has a policy
+        // of its own, so the answer needs no lookup of addr.  With more, OSv
+        // cannot find the node of an address, so refuse.
+        if (numa::nr_nodes() > 1) {
             errno = EOPNOTSUPP;
             return -1;
         }
-        if (addr || (flags & MPOL_F_NODE)) {
-            // NODE without ADDR asks for the next interleave node, not CPU node.
-            errno = EINVAL;
-            return -1;
-        }
+    } else if (addr || (flags & MPOL_F_NODE)) {
+        // NODE without ADDR asks for the next interleave node, not CPU node.
+        errno = EINVAL;
+        return -1;
     }
     if (policy) {
-        int mode = MPOL_DEFAULT; // No nondefault policy, NOT local placement.
-        memcpy(policy, &mode, sizeof(mode));
+        // With MPOL_F_NODE | MPOL_F_ADDR, this is the node of addr: node 0.
+        int value = (flags & MPOL_F_NODE) ? 0 : MPOL_DEFAULT;
+        memcpy(policy, &value, sizeof(value));
     }
     if (nmask) {
         size_t bytes = ((maxnode - 1 + 63) / 64) * sizeof(unsigned long);
@@ -250,11 +252,32 @@ static long get_mempolicy(int *policy, unsigned long *nmask,
 #endif
 
 #if CONF_syscall_set_mempolicy
+#define MPOL_PREFERRED 1
+#define MPOL_LOCAL 4
+
+// Read the first maxnode-1 bits of a set_mempolicy() node mask, as Linux's
+// get_nodes() does, and report whether any node is set (*any) and whether
+// node 0 is (*node0).  Padding bits beyond maxnode-1 are ignored.
+static void read_node_mask(const unsigned long *nmask, unsigned long maxnode,
+        bool *any, bool *node0)
+{
+    *any = *node0 = false;
+    unsigned long bits = maxnode - 1;
+    for (unsigned long bit = 0; bit < bits; bit += 64) {
+        unsigned long word;
+        memcpy(&word, reinterpret_cast<const char*>(nmask) + bit / 8, sizeof(word));
+        if (bits - bit < 64) {
+            word &= (1UL << (bits - bit)) - 1;
+        }
+        *any |= word != 0;
+        *node0 |= bit == 0 && (word & 1);
+    }
+}
+
 static long set_mempolicy(int policy, unsigned long *nmask,
         unsigned long maxnode)
 {
-    // Recognize Linux modes through WEIGHTED_INTERLEAVE, but implement only
-    // an unmodified DEFAULT reset. Never pretend to enforce placement.
+    // Linux's modes go up to WEIGHTED_INTERLEAVE (6).
     constexpr int balancing = 1 << 13, relative = 1 << 14, fixed = 1 << 15;
     int mode = policy & ~(balancing | relative | fixed);
     if (mode < 0 || mode > 6 ||
@@ -263,29 +286,46 @@ static long set_mempolicy(int policy, unsigned long *nmask,
         errno = EINVAL;
         return -1;
     }
-    if (policy != MPOL_DEFAULT) {
+    // OSv cannot place memory on a chosen node, so with more than one node
+    // it accepts only the default policy.  With one node every page is on
+    // node 0, so every policy over node 0 is honored, and OSv accepts the
+    // requests Linux accepts there.  No policy is stored: get_mempolicy()
+    // keeps reporting MPOL_DEFAULT.
+    if (policy != MPOL_DEFAULT && numa::nr_nodes() > 1) {
         errno = EOPNOTSUPP;
         return -1;
     }
-    if (!nmask) {
-        return 0;
-    }
-    if (!maxnode || maxnode > 32769) {
+    bool any = false, node0 = false;
+    if (nmask && (!maxnode || maxnode > 32769)) {
         errno = EINVAL;
         return -1;
     }
-    // Linux get_nodes() consumes maxnode-1 bits; padding is ignored.
-    unsigned long bits = maxnode - 1;
-    for (unsigned long bit = 0; bit < bits; bit += 64) {
-        unsigned long word;
-        memcpy(&word, reinterpret_cast<const char*>(nmask) + bit / 8, sizeof(word));
-        if (bits - bit < 64) {
-            word &= (1UL << (bits - bit)) - 1;
-        }
-        if (word) {
+    if (nmask) {
+        read_node_mask(nmask, maxnode, &any, &node0);
+    }
+    if (mode == MPOL_DEFAULT || mode == MPOL_LOCAL) {
+        // These take no nodes; LOCAL also takes no node-mode flag.
+        if (any || (mode == MPOL_LOCAL && (policy & (relative | fixed)))) {
             errno = EINVAL;
             return -1;
         }
+        return 0;
+    }
+    if (!any) {
+        // An empty PREFERRED mask asks for local allocation, as LOCAL, but
+        // not with a node-mode flag.  Every other mode needs a node.
+        if (mode != MPOL_PREFERRED || (policy & (relative | fixed))) {
+            errno = EINVAL;
+            return -1;
+        }
+        return 0;
+    }
+    // Linux uses the nodes of the mask that have memory, so the mask must
+    // name node 0.  RELATIVE_NODES maps any mask onto the nodes there are,
+    // so onto node 0.
+    if (!node0 && !(policy & relative)) {
+        errno = EINVAL;
+        return -1;
     }
     return 0;
 }

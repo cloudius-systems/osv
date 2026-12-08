@@ -63,8 +63,8 @@ bool available();
 // invalid node. Does not manufacture raw PXM 0 for unknown topology.
 bool raw_domain(unsigned node, uint32_t& domain);
 
-// The node a CPU (by sched cpu id) belongs to, or 0 if unknown. The compatibility
-// fallback is not evidence of affinity to dense0 (which need not be raw PXM0).
+// The node a CPU (by sched cpu id) belongs to, or 0 if the firmware does not
+// say; cpu_node_known() tells the two apart.
 bool cpu_node_known(unsigned cpu_id);
 unsigned node_of_cpu(unsigned cpu_id);
 

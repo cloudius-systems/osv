@@ -36,7 +36,7 @@ int main(int argc, char** argv)
     } else if (!strcmp(test, "allowed")) {
         topology(3, true, {{0x1000, 0x1000, 1, false}, {0x4000, 0x1000, 2, false}});
         assert(get_mempolicy(&p, m, 65, nullptr, 4) == 0);
-        assert(p == 0 && m[0] == 6 && m[1] == ~0UL); // CPU-only0 excluded.
+        assert(p == 0 && m[0] == 6 && m[1] == ~0UL); // CPU-only node 0 excluded.
         topology(3, true, {});
         error(get_mempolicy(&p, m, 65, nullptr, 4), EOPNOTSUPP);
         assert(get_mempolicy(&p, m, 65, nullptr, 0) == 0 && m[0] == 0);
@@ -75,11 +75,19 @@ int main(int argc, char** argv)
         }
         error(get_mempolicy(nullptr, nullptr, 0, nullptr, 1), EINVAL);
         error(get_mempolicy(&p, nullptr, 0, reinterpret_cast<void*>(1), 0), EINVAL);
+        // One node: the node of any address is 0, and addr is not read.
         for (int flags : {2, 3}) {
             for (void* addr : {static_cast<void*>(nullptr), reinterpret_cast<void*>(1), static_cast<void*>(m)}) {
-                error(get_mempolicy(&p, m, 65, addr, flags), EOPNOTSUPP);
-                assert(p == -77 && m[0] == ~0UL);
+                p = -77; m[0] = ~0UL;
+                assert(get_mempolicy(&p, m, 65, addr, flags) == 0);
+                assert(p == 0 && m[0] == 0 && m[1] == ~0UL);
             }
+        }
+        p = -77; m[0] = ~0UL;
+        topology(2, true, {{0x1000, 0x1000, 0, false}, {0x4000, 0x1000, 1, false}});
+        for (int flags : {2, 3}) {
+            error(get_mempolicy(&p, m, 65, m, flags), EOPNOTSUPP);
+            assert(p == -77 && m[0] == ~0UL);
         }
     } else if (!strcmp(test, "reset")) {
         assert(set_mempolicy(0, nullptr, 0) == 0);
@@ -89,7 +97,7 @@ int main(int argc, char** argv)
         m[0] = 1;
         error(set_mempolicy(0, m, 65), EINVAL);
         m[0] = 0; m[1] = 2;
-        assert(set_mempolicy(0, m, 66) == 0); // Bit65 outside effective65 bits.
+        assert(set_mempolicy(0, m, 66) == 0); // Bit 65 is past the 65 bits read.
         m[1] = 1;
         error(set_mempolicy(0, m, 66), EINVAL);
         m[1] = 0;
@@ -100,9 +108,9 @@ int main(int argc, char** argv)
         error(set_mempolicy(0, m, ULONG_MAX), EINVAL);
         error(set_mempolicy(0, m, 32770), EINVAL);
     } else if (!strcmp(test, "high-padding")) {
-        // Literal OSv contract, not a replica of Linux MAX_NUMNODES scanning.
-        // Columns: empty mask, word16 bit0, bit1, bit63. See documented native
-        // divergence at maxnode1026; 1024 is a fixture boundary, NOT an ABI cap.
+        // The mask is read to maxnode - 1 bits, and the rest of the last word
+        // is ignored (see documentation/numa-queries.md).  Columns: an empty
+        // mask, and bit 0, 1 or 63 of word 16 set.
         const unsigned long sizes[] = {1025, 1026, 1089, 1090};
         const int bits[] = {-1, 0, 1, 63};
         const int errors[4][4] = {{0,0,0,0}, {0,EINVAL,0,0},
@@ -123,10 +131,45 @@ int main(int argc, char** argv)
             }
         }
     } else if (!strcmp(test, "placement")) {
-        for (int mode : {1,2,3,4,5,6, 1<<14, 1<<15, 2|(1<<13), 5|(1<<13)}) {
-            error(set_mempolicy(mode, nullptr, 0), EOPNOTSUPP);
+        // One node: what one-node Linux accepts and refuses.
+        const int relative = 1 << 14, fixed = 1 << 15, balancing = 1 << 13;
+        unsigned long none = 0, node0 = 1, node1 = 2, both = 3, high[2] = {0, 1};
+        for (int mode : {1, 2, 3, 5, 6, 2|balancing, 2|fixed, 3|fixed}) {
+            assert(set_mempolicy(mode, &node0, 65) == 0);
+            assert(set_mempolicy(mode, &both, 65) == 0);
+            error(set_mempolicy(mode, &node1, 65), EINVAL);
+            error(set_mempolicy(mode, high, 66), EINVAL);
         }
-        for (int mode : {-1,7,8, 1<<12, (1<<14)|(1<<15), 1<<13}) {
+        for (int mode : {1|relative, 2|relative, 3|relative}) {
+            assert(set_mempolicy(mode, &node1, 65) == 0);
+            assert(set_mempolicy(mode, high, 66) == 0);
+        }
+        for (int mode : {2, 3, 5, 6, 2|relative}) {
+            error(set_mempolicy(mode, nullptr, 0), EINVAL);
+            error(set_mempolicy(mode, &none, 65), EINVAL);
+        }
+        assert(set_mempolicy(1, nullptr, 0) == 0);
+        assert(set_mempolicy(1, &none, 65) == 0);
+        assert(set_mempolicy(1, &node0, 1) == 0);
+        error(set_mempolicy(1|fixed, &none, 65), EINVAL);
+        error(set_mempolicy(1|relative, nullptr, 0), EINVAL);
+        assert(set_mempolicy(4, nullptr, 0) == 0);
+        assert(set_mempolicy(4, &none, 65) == 0);
+        error(set_mempolicy(4, &node0, 65), EINVAL);
+        error(set_mempolicy(4|fixed, nullptr, 0), EINVAL);
+        assert(set_mempolicy(relative, nullptr, 0) == 0);
+        assert(set_mempolicy(fixed, &none, 65) == 0);
+        error(set_mempolicy(fixed, &node0, 65), EINVAL);
+        error(set_mempolicy(2, &node0, 0), EINVAL);
+        error(set_mempolicy(2, &node0, 32770), EINVAL);
+        // Two nodes: OSv cannot place memory, so only the default is accepted.
+        topology(2, true, {{0x1000, 0x1000, 0, false}, {0x4000, 0x1000, 1, false}});
+        for (int mode : {1, 2, 3, 4, 5, 6, relative, fixed, 2|balancing, 5|balancing}) {
+            error(set_mempolicy(mode, nullptr, 0), EOPNOTSUPP);
+            error(set_mempolicy(mode, &node0, 65), EOPNOTSUPP);
+        }
+        assert(set_mempolicy(0, nullptr, 0) == 0);
+        for (int mode : {-1, 7, 8, 1<<12, relative|fixed, balancing, 1|balancing}) {
             error(set_mempolicy(mode, nullptr, 0), EINVAL);
         }
     } else if (!strcmp(test, "cpu")) {
@@ -150,7 +193,6 @@ int main(int argc, char** argv)
         assert(word == 1 && p == 0 && mask[0] == char(0xff) && mask[9] == char(0xff));
         memset(mask+1, 0, 8);
         assert(set_mempolicy(0, reinterpret_cast<unsigned long*>(mask+1), 65) == 0);
-#if HAVE_NODE_OF_PHYS
     } else if (!strcmp(test, "physical")) {
         assert(numa::node_of_phys(0) == -1);
         topology(3, true, {{0x1000, 0x1000, 2, false}, {0x4000, 0x1000, 1, false}});
@@ -160,7 +202,6 @@ int main(int argc, char** argv)
         assert(numa::node_of_phys(0x2000) == -1);
         assert(numa::node_of_phys(0x4000) == 1);
         assert(numa::node_of_phys(UINT64_MAX) == -1);
-#endif
     } else { assert(false); }
     printf("PASS %s\n", test);
 }
