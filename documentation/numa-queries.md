@@ -100,12 +100,6 @@ walk is added. Such fault-safe copying needs a separate cross-architecture fix.
 - Debian native6.12.111 x64 (one NUMA node, Seccomp0) syscall canary probe
   confirmed get0/1/65/66 and DEFAULT nonempty-mask reset behavior as above.
   This is not evidence for other Linux versions or compat32.
-- Independent high-word native probe source SHA256
-  `8027e62f82a17e93f0d0abe26c38102ed5fefbd9424c21c18aadadfe118d0647`,
-  receipt SHA256 `af889712860d3078bf33881d6c5f43da4ebb3284e8eae0529bb301db00320650`.
-  `tests/tst-numa-queries.py --native-boundary-log <native-boundary.log>`
-  compares all16 production results with that pinned actual receipt, requiring
-  the two documented divergences rather than incorrectly requiring equality.
 
 `python3 tests/tst-numa-queries.py` runs production syscall bodies and physical
 lookup with minimal host fixtures under ASan/UBSan. `tst-numa-mempolicy.so`

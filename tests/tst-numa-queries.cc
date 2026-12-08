@@ -193,7 +193,6 @@ int main(int argc, char** argv)
         assert(word == 1 && p == 0 && mask[0] == char(0xff) && mask[9] == char(0xff));
         memset(mask+1, 0, 8);
         assert(set_mempolicy(0, reinterpret_cast<unsigned long*>(mask+1), 65) == 0);
-#if HAVE_NODE_OF_PHYS
     } else if (!strcmp(test, "physical")) {
         assert(numa::node_of_phys(0) == -1);
         topology(3, true, {{0x1000, 0x1000, 2, false}, {0x4000, 0x1000, 1, false}});
@@ -203,7 +202,6 @@ int main(int argc, char** argv)
         assert(numa::node_of_phys(0x2000) == -1);
         assert(numa::node_of_phys(0x4000) == 1);
         assert(numa::node_of_phys(UINT64_MAX) == -1);
-#endif
     } else { assert(false); }
     printf("PASS %s\n", test);
 }
