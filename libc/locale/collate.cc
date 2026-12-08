@@ -9,8 +9,8 @@
 // A locale whose LC_COLLATE was loaded from glibc-format data collates by its
 // tables; C, C.UTF-8 (and a loaded file with no levels) keep byte and code
 // point order, as musl's versions, which this file replaces. Written from
-// STAGE1-FORMAT-SPEC.md section 6 (learned from localedef's output and from
-// glibc's answers; no glibc code), which also gives the rules reproduced here:
+// the format and rules in scripts/locale-oracle/LC_COLLATE-FORMAT.md (learned
+// from localedef's output and from glibc's answers; no glibc code), in short:
 //
 // A string is split into elements (a character, a contraction such as cs_CZ
 // "ch", or an invalid byte), each with a weight index. At each level an
@@ -281,8 +281,9 @@ unsigned rule(const osv_collate *c, uint32_t idx, unsigned lev)
 constexpr unsigned backward = 2, position = 4;
 constexpr size_t none = SIZE_MAX;
 
-// The units of one string at one level, in the order of section 6.4 (strxfrm)
-// or 6.5 (strcoll), as a stream: next() gives the next unit or -1.
+// The units of one string at one level, in the order of LC_COLLATE-FORMAT.md
+// section 5 (strxfrm) or 6 (strcoll), as a stream: next() gives the next unit
+// or -1.
 template <typename T> struct level_units {
     const osv_collate *c;
     elems<T> &e;

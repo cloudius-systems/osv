@@ -4,7 +4,7 @@
 # BSD license as described in the LICENSE file in the top-level directory.
 #
 # Probe model of a compiled LC_COLLATE (learned from the bytes of localedef's files and the answers of
-# glibc's strxfrm/strcoll; see STAGE1-FORMAT-SPEC.md section 6). Used to test hypotheses before
+# glibc's strxfrm/strcoll; see ../LC_COLLATE-FORMAT.md). Used to test hypotheses before
 # collate.cc is written: model.py <LC_COLLATE> < xf-output compares the model's strxfrm with glibc's.
 import struct, sys
 

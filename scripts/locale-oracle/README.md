@@ -135,7 +135,7 @@ control (a mutant that the differential must catch):
   tst-locale-collate's expected output (gen-collate-expected.c).
 
 The LC_CTYPE table format is described in `libc/locale/locale-data.h`, LC_COLLATE's in
-STAGE1-FORMAT-SPEC.md section 6. glibc behaviours that were
+`LC_COLLATE-FORMAT.md`. glibc behaviours that were
 measured and reproduced (each surprising enough to note): wcsftime's `%Z` ignores `#` and, with `-`,
 its width; a `%EY` pad flag sticks to later era years in the same call; strptime's names and formats
 keep a "locale or C" state decided by the first differing match; after one `%O` number falls back to

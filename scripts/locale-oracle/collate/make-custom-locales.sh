@@ -12,7 +12,7 @@
 #   f2  forward;forward               p2  forward;forward,position
 #   f3  three forward levels          p4  forward;backward;forward;forward,position
 #   mx  a backward,position section next to a forward one (glibc's strcoll is
-#       not antisymmetric there; a known difference, STAGE1-FORMAT-SPEC.md 6.5)
+#       not antisymmetric there; a known difference, LC_COLLATE-FORMAT.md section 6)
 # coll-diff then runs on them with LOCPATH=<out>.
 set -e
 out=$1

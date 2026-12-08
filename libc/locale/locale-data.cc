@@ -536,7 +536,8 @@ bool ctype_tables(osv_locale_data *d)
 
 // ---- LC_COLLATE tables ----------------------------------------------------
 
-// Validation of a compiled LC_COLLATE (STAGE1-FORMAT-SPEC.md section 6). It
+// Validation of a compiled LC_COLLATE (scripts/locale-oracle/LC_COLLATE-FORMAT.md
+// describes the format). It
 // follows every path collate.cc's lookups can take: each first byte's entry,
 // each wide table entry, each list to its closing entry, each range's indirect
 // entries, each weight index's record and rules. The work is capped

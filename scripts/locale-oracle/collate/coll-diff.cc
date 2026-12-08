@@ -29,7 +29,7 @@
 // sample). Exit 1 if anything differs.
 //
 // The probes in this directory (xf.c, signs.c and model.py) measured the rules
-// collate.cc implements (STAGE1-FORMAT-SPEC.md section 6).
+// collate.cc implements (../LC_COLLATE-FORMAT.md).
 
 #include "locale-data.h"
 
@@ -407,7 +407,7 @@ int run(const char *name, long npairs)
         }
     }
     // (f) strings around 4096 elements (glibc's strxfrm changes a rule there,
-    // STAGE1-FORMAT-SPEC.md 6.4): N - 1 copies of a piece, then a last piece,
+    // LC_COLLATE-FORMAT.md section 5): N - 1 copies of a piece, then a last piece,
     // for N = 4094..4098, over the pieces below (ignorable, accented,
     // combining, contraction, CJK); strxfrm, wcsxfrm and strcoll against the
     // same string with its last piece changed.
