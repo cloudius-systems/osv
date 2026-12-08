@@ -236,7 +236,9 @@ static void usage()
         "  --mount-fs=arg        mount extra filesystem, format:<fs_type,url,path>\n"
         "  --preload-zfs-library preload ZFS library from /usr/lib/fs\n"
         "  --zfs-arc-max=arg     maximum size of the ZFS ARC, in bytes or with a\n"
-        "                        K, M, G or T suffix (64M up to the memory size)\n\n");
+        "                        K, M, G or T suffix (64M up to the memory size)\n"
+        "  --idle-spin-max=arg   longest time an idle CPU polls for work before it\n"
+        "                        halts, in microseconds (0 to 500, default 500)\n\n");
 }
 
 static void handle_parse_error(const std::string &message)
@@ -433,6 +435,17 @@ static void parse_options(int loader_argc, char** loader_argv)
                                "and less than the memory size");
         }
         zfs_arc_max_option = size;
+    }
+
+    if (options::option_value_exists(options_values, "idle-spin-max")) {
+        auto us = options::extract_option_int_value(options_values, "idle-spin-max", handle_parse_error);
+        auto limit = std::chrono::duration_cast<std::chrono::microseconds>(
+            sched::cpu::idle_spin_max_limit).count();
+        if (us < 0 || us > limit) {
+            handle_parse_error("the argument for option '--idle-spin-max' must be from 0 to " +
+                               std::to_string(limit));
+        }
+        sched::cpu::idle_spin_max = std::chrono::microseconds(us);
     }
 
     if (!options_values.empty()) {

@@ -254,6 +254,8 @@ internal-api-tests += tst-tlb-flush-kernel-thread.so
 tests += tst-namespace-reuse.so
 tests += lib-namespace-reuse.so
 internal-api-tests += tst-namespace-reuse.so
+tests += misc-idle-spin.so
+internal-api-tests += misc-idle-spin.so
 
 ifeq ($(arch),x64)
 tests += tst-x64-unhandled-vector.so

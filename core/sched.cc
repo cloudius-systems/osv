@@ -497,13 +497,20 @@ void cpu::send_wakeup_ipi()
 //   - A halt is not enough to shrink it, since a busy CPU also halts now and
 //     then. After idle_shrink_after consecutive halts, each further halt halves
 //     the window, down to idle_spin_floor.
-// idle_spin_max must stay well below the period of OSv's own periodic
-// threads (pagecache's access scanner runs every millisecond): an otherwise
-// idle CPU that one of them wakes within the window keeps spinning forever.
+// idle_spin_max comes from the --idle-spin-max boot option. A lower cap saves
+// host CPU where it is billed or shared, and gives up the gain on the wakes
+// that come later than the cap. The cap must stay well below the period of
+// OSv's own periodic threads (pagecache's access scanner runs every
+// millisecond): an otherwise idle CPU that one of them wakes within the window
+// keeps spinning forever. So the loader accepts at most idle_spin_max_limit.
 // The floor is more than zero, so that send_wakeup_ipi()'s idle_poll handshake
-// can still avoid the IPI for a CPU that is about to halt.
+// can still avoid the IPI for a CPU that is about to halt. A cap below the
+// floor lowers the floor to the cap: with a cap of 0, an idle CPU halts after
+// one round of 64 polls.
 static constexpr std::chrono::nanoseconds idle_spin_floor{2000};
 static constexpr unsigned idle_shrink_after = 4;
+constexpr std::chrono::nanoseconds cpu::idle_spin_max_limit;
+std::chrono::nanoseconds cpu::idle_spin_max = cpu::idle_spin_max_limit;
 
 void cpu::do_idle()
 {
@@ -547,7 +554,8 @@ void cpu::do_idle()
         if (idle_halt_streak < idle_shrink_after) {
             ++idle_halt_streak;
         } else {
-            idle_spin_window = std::max(idle_spin_window / 2, idle_spin_floor);
+            idle_spin_window = std::max(idle_spin_window / 2,
+                                        std::min(idle_spin_floor, idle_spin_max));
         }
         guard.release();
         arch::wait_for_interrupt(); // this unlocks irq_lock
@@ -566,6 +574,7 @@ void cpu::idle()
     assert(!thread::current()->is_app());
 #endif
     preempt_disable();
+    idle_spin_window = idle_spin_max;
 
     if (id == 0) {
         start_early_threads();
