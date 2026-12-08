@@ -44,6 +44,12 @@
 
 using namespace virtio;
 
+#if CONF_networking_stack && CONF_drivers_virtio_net
+// --maxnic, from loader.cc.
+extern bool opt_maxnic;
+extern int maxnic;
+#endif
+
 static unsigned checks, failures;
 
 static void check(bool ok, const char* name)
@@ -241,6 +247,15 @@ static void test_driver_probes()
 #endif
 #if CONF_networking_stack && CONF_drivers_virtio_net
     probe_refused("virtio-net", VIRTIO_ID_NET, virtio::net::probe);
+    // With --maxnic, a refused NIC must not use up one of the NICs allowed.
+    bool saved_opt = opt_maxnic;
+    int saved_max = maxnic;
+    opt_maxnic = true;
+    maxnic = 1;
+    probe_refused("virtio-net with --maxnic=1", VIRTIO_ID_NET, virtio::net::probe);
+    check(maxnic == 1, "virtio-net: a refused NIC does not count against --maxnic");
+    opt_maxnic = saved_opt;
+    maxnic = saved_max;
 #endif
     probe_refused("virtio-balloon", VIRTIO_ID_BALLOON, virtio::balloon::probe);
 }
