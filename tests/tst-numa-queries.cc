@@ -36,7 +36,7 @@ int main(int argc, char** argv)
     } else if (!strcmp(test, "allowed")) {
         topology(3, true, {{0x1000, 0x1000, 1, false}, {0x4000, 0x1000, 2, false}});
         assert(get_mempolicy(&p, m, 65, nullptr, 4) == 0);
-        assert(p == 0 && m[0] == 6 && m[1] == ~0UL); // CPU-only0 excluded.
+        assert(p == 0 && m[0] == 6 && m[1] == ~0UL); // CPU-only node 0 excluded.
         topology(3, true, {});
         error(get_mempolicy(&p, m, 65, nullptr, 4), EOPNOTSUPP);
         assert(get_mempolicy(&p, m, 65, nullptr, 0) == 0 && m[0] == 0);
@@ -97,7 +97,7 @@ int main(int argc, char** argv)
         m[0] = 1;
         error(set_mempolicy(0, m, 65), EINVAL);
         m[0] = 0; m[1] = 2;
-        assert(set_mempolicy(0, m, 66) == 0); // Bit65 outside effective65 bits.
+        assert(set_mempolicy(0, m, 66) == 0); // Bit 65 is past the 65 bits read.
         m[1] = 1;
         error(set_mempolicy(0, m, 66), EINVAL);
         m[1] = 0;
@@ -108,9 +108,9 @@ int main(int argc, char** argv)
         error(set_mempolicy(0, m, ULONG_MAX), EINVAL);
         error(set_mempolicy(0, m, 32770), EINVAL);
     } else if (!strcmp(test, "high-padding")) {
-        // Literal OSv contract, not a replica of Linux MAX_NUMNODES scanning.
-        // Columns: empty mask, word16 bit0, bit1, bit63. See documented native
-        // divergence at maxnode1026; 1024 is a fixture boundary, NOT an ABI cap.
+        // The mask is read to maxnode - 1 bits, and the rest of the last word
+        // is ignored (see documentation/numa-queries.md).  Columns: an empty
+        // mask, and bit 0, 1 or 63 of word 16 set.
         const unsigned long sizes[] = {1025, 1026, 1089, 1090};
         const int bits[] = {-1, 0, 1, 63};
         const int errors[4][4] = {{0,0,0,0}, {0,EINVAL,0,0},
