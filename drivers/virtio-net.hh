@@ -530,7 +530,7 @@ private:
     //maintains the virtio instance number for multiple drives
     static int _instance;
     int _id;
-    struct ifnet* _ifn;
+    struct ifnet* _ifn = nullptr;
 };
 
 }

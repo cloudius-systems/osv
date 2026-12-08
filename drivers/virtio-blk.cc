@@ -124,11 +124,13 @@ blk::blk(virtio_device& virtio_dev)
     : virtio_driver(virtio_dev), _ro(false), _num_queues(1), _queue_locks(1)
 {
     _driver_name = "virtio-blk";
-    _id = _instance++;
-    virtio_i("VIRTIO BLK INSTANCE %d\n", _id);
 
     // Steps 4, 5 & 6 - negotiate and confirm features
-    setup_features();
+    if (setup_features_checked()) {
+        return;
+    }
+    _id = _instance++;
+    virtio_i("VIRTIO BLK INSTANCE %d\n", _id);
     read_config();
 
     // Step 7 - generic init of virtqueues

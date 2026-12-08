@@ -5,6 +5,7 @@
  * BSD license as described in the LICENSE file in the top-level directory.
  */
 
+#include <errno.h>
 #include <string.h>
 #include <atomic>
 #include <algorithm>
@@ -78,7 +79,11 @@ virtio_driver::~virtio_driver()
     free_queues();
 }
 
-void virtio_driver::setup_features()
+// Returns 0, or ENODEV when a modern device refuses the negotiated subset by
+// clearing FEATURES_OK.  The device is then unusable: this sets FAILED (virtio
+// spec 3.1.1) and features_refused(), and the driver's constructor must stop
+// there.  The device is reset when the driver is deleted.
+int virtio_driver::setup_features_checked()
 {
     // Step 4 - negotiate features
     u64 dev_features = get_device_features();
@@ -106,8 +111,14 @@ void virtio_driver::setup_features()
         add_dev_status(VIRTIO_CONFIG_S_FEATURES_OK);
         //
         // Step 6 - re-read device status to ensure the FEATURES_OK bit is still set
-        assert(get_dev_status() & VIRTIO_CONFIG_S_FEATURES_OK);
+        if (!(get_dev_status() & VIRTIO_CONFIG_S_FEATURES_OK)) {
+            virtio_e("%s: device refused features %llx", get_name().c_str(), (unsigned long long)subset);
+            add_dev_status(VIRTIO_CONFIG_S_FAILED);
+            _features_refused = true;
+            return ENODEV;
+        }
     }
+    return 0;
 }
 
 void virtio_driver::dump_config()

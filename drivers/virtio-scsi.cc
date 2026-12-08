@@ -146,10 +146,12 @@ scsi::scsi(virtio_device& dev)
 {
 
     _driver_name = "virtio-scsi";
-    _id = _instance++;
 
     // Steps 4, 5 & 6 - negotiate and confirm features
-    setup_features();
+    if (setup_features_checked()) {
+        return;
+    }
+    _id = _instance++;
     read_config();
 
     // Step 7 - generic init of virtqueues
