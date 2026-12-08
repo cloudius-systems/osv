@@ -18,6 +18,8 @@
 #include <sys/poll.h>
 #include <utility>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <osv/stubbing.hh>
 
@@ -33,6 +35,7 @@ struct af_local final : public special_file {
     virtual int read(uio* data, int flags) override;
     virtual int write(uio* data, int flags) override;
     virtual int poll(int events) override;
+    virtual int stat(struct stat* s) override;
     virtual int close() override;
 
     pipe_buffer_ref send;
@@ -82,6 +85,18 @@ int af_local::write(uio* data, int flags)
 int af_local::poll(int events)
 {
     return (receive->read_events() | send->write_events()) & events;
+}
+
+int af_local::stat(struct stat* s)
+{
+    special_file::stat(s);
+    // A socket owned by its creator, with mode 0777 and an inode number of
+    // its own, as on Linux.
+    s->st_mode = S_IFSOCK | S_IRWXU | S_IRWXG | S_IRWXO;
+    s->st_uid = getuid();
+    s->st_gid = getgid();
+    s->st_ino = reinterpret_cast<uintptr_t>(this);
+    return 0;
 }
 
 int af_local::close()
