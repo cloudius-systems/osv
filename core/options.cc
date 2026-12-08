@@ -139,6 +139,9 @@ int extract_option_int_value(map<string,vector<string>> &options_values, const s
     catch (const invalid_argument& ia) {
         handle_invalid_argument(name, value_str, error_handler);
     }
+    catch (const out_of_range& e) {
+        handle_invalid_argument(name, value_str, error_handler);
+    }
     return value;
 }
 

@@ -204,6 +204,22 @@ static bool test_parse_invalid_int_option_value()
     return invalid_int_detected;
 }
 
+static bool test_parse_out_of_range_int_option_value()
+{
+    vector<const char*> argv = {"--delay=99999999999"};
+
+    auto options = parse_options_values(argv.size(), (char**)argv.data(), handle_parse_error, false);
+    assert(options.size() == 1);
+
+    bool invalid_int_detected = false;
+    options::extract_option_int_value(options, "delay", [&invalid_int_detected](const std::string &message) {
+        assert(message == "the argument ('99999999999') for option '--delay' is invalid");
+        invalid_int_detected = true;
+    });
+
+    return invalid_int_detected;
+}
+
 static bool test_parse_single_float_option_value()
 {
     vector<const char*> argv = {"--var=1.05"};
@@ -301,6 +317,7 @@ int main(int argc, char *argv[])
     report(test_parse_single_float_option_value(), "single float option value");
     report(test_parse_multiple_options_with_separate_value(), "multiple options with separated values");
     report(test_parse_invalid_int_option_value(), "invalid int option");
+    report(test_parse_out_of_range_int_option_value(), "out of range int option");
     report(test_parse_size_option_value(), "size option value");
     report(test_parse_invalid_size_option_value(), "invalid size option");
 
