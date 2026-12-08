@@ -8,9 +8,13 @@
 // OSV does not support different users.
 // In this file we implement various user-handling functions in traditional
 // libc, in the most sensible way we can given that limitation. In particular:
-// 1. getuid(), getgid() and friends always return 0.
-// 2. Every user name resolves to user id 0.
-// 3. setuid() (and similar) to any other user id but 0 fails on assertion.
+// 1. getuid() and geteuid() return the one user id applications run as: 0
+//    (root), unless the loader's --uid option chose another.
+//    getgid() and friends always return 0.
+// 2. Every user name resolves to that user id.
+// 3. As root, setuid() (and similar) to any other user id fails on assertion.
+//    As another user, it fails with EPERM, as for an unprivileged Linux
+//    process.
 
 #include <sys/types.h>
 #include <pwd.h>
@@ -22,9 +26,16 @@
 #include "libc.hh"
 #include <cassert>
 
+static uid_t app_uid = 0;
+
 uid_t getuid()
 {
-    return 0;
+    return app_uid;
+}
+
+uid_t geteuid()
+{
+    return app_uid;
 }
 
 gid_t getgid()
@@ -48,6 +59,24 @@ static struct passwd single_user = {
         username, password, 0, 0, gecos, homedir, shell
 };
 
+// Called by the loader, before it starts the applications, for --uid.
+void osv_set_app_uid(uid_t uid)
+{
+    app_uid = uid;
+    single_user.pw_uid = uid;
+}
+
+// Whether a set*uid() call may change an id to @uid.  Root may keep id 0
+// only; another user, its own id only.  A no-op change always succeeds.
+static int check_set_uid(uid_t uid)
+{
+    if (uid == app_uid) {
+        return 0;
+    }
+    assert(app_uid != 0);
+    return libc_error(EPERM);
+}
+
 struct passwd *getpwnam(const char *name)
 {
    return &single_user;
@@ -61,7 +90,7 @@ static int getpw_r(const char *name, uid_t uid, struct passwd *pwd,
 
     pwd->pw_name = save(username);
     pwd->pw_passwd = save(password);
-    pwd->pw_uid = 0;
+    pwd->pw_uid = app_uid;
     pwd->pw_gid = 0;
     pwd->pw_gecos = save(gecos);
     pwd->pw_dir = save(homedir);
@@ -99,14 +128,12 @@ struct passwd* getpwuid(uid_t uid)
 
 int setuid(uid_t uid)
 {
-    assert(uid == 0);
-    return 0;
+    return check_set_uid(uid);
 }
 
 int seteuid(uid_t uid)
 {
-    assert(uid == 0);
-    return 0;
+    return check_set_uid(uid);
 }
 
 int setgid(gid_t gid)
@@ -126,8 +153,8 @@ int setegid(gid_t gid)
 extern "C"
 int setfsuid(uid_t id)
 {
-    assert(id == 0);
-    return 0;
+    assert(app_uid != 0 || id == 0);
+    return app_uid;
 }
 extern "C"
 int setfsgid(uid_t id)
@@ -139,9 +166,9 @@ int setfsgid(uid_t id)
 
 int setresuid(uid_t ruid, uid_t euid, uid_t suid)
 {
-    if ( (ruid == (uid_t)-1 || ruid == 0) &&
-         (euid == (uid_t)-1 || euid == 0) &&
-         (suid == (uid_t)-1 || suid == 0)) {
+    if ( (ruid == (uid_t)-1 || ruid == app_uid) &&
+         (euid == (uid_t)-1 || euid == app_uid) &&
+         (suid == (uid_t)-1 || suid == app_uid)) {
         return 0;
     } else {
         errno = EPERM;
@@ -151,8 +178,8 @@ int setresuid(uid_t ruid, uid_t euid, uid_t suid)
 
 int setreuid(uid_t ruid, uid_t euid)
 {
-    if ( (ruid == (uid_t)-1 || ruid == 0) &&
-         (euid == (uid_t)-1 || euid == 0)) {
+    if ( (ruid == (uid_t)-1 || ruid == app_uid) &&
+         (euid == (uid_t)-1 || euid == app_uid)) {
         return 0;
     } else {
         errno = EPERM;

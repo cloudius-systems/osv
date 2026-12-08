@@ -256,6 +256,7 @@ tests += lib-namespace-reuse.so
 internal-api-tests += tst-namespace-reuse.so
 tests += misc-idle-spin.so
 internal-api-tests += misc-idle-spin.so
+tests += tst-uid.so
 
 ifeq ($(arch),x64)
 tests += tst-x64-unhandled-vector.so

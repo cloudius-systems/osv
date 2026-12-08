@@ -32,6 +32,7 @@
 #include <sys/cdefs.h>
 
 #include <sys/stat.h>
+#include <unistd.h>
 #include <osv/file.h>
 #include <osv/uio.h>
 #include <osv/types.h>
@@ -362,7 +363,7 @@ socket_file::stat(struct stat *ub)
     /* Unlocked read. */
     if ((so->so_snd.sb_state & SBS_CANTSENDMORE) == 0)
         ub->st_mode |= S_IWUSR | S_IWGRP | S_IWOTH;
-    ub->st_uid = 0;
+    ub->st_uid = getuid();
     ub->st_gid = 0;
     return (*so->so_proto->pr_usrreqs->pru_sense)(so, ub);
 }

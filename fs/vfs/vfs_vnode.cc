@@ -38,6 +38,7 @@
 #include <stdio.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <osv/prex.h>
 #include <osv/vnode.h>
@@ -379,7 +380,12 @@ vn_stat(struct vnode *vp, struct stat *st)
 	/* Sparse files: use the filesystem's count when it gives one. */
 	st->st_blocks = (vap->va_mask & AT_NBLOCKS) ? vap->va_nblocks :
 	    vap->va_size / S_BLKSIZE;
-	st->st_uid = vap->va_uid;
+	/*
+	 * Applications run as one user, and every file is created owned by
+	 * uid 0, so a file owned by uid 0 belongs to that user (see --uid).
+	 * A file with another stored owner keeps it.
+	 */
+	st->st_uid = vap->va_uid ? vap->va_uid : getuid();
 	st->st_gid = vap->va_gid;
 	st->st_dev = vap->va_fsid;
 	if (vp->v_type == VCHR || vp->v_type == VBLK)
@@ -448,9 +454,9 @@ vn_access(struct vnode *vp, int flags)
 		return vp->v_op->vop_access(vp, flags);
 	}
 	/*
-	 * Everything in OSv runs as the superuser, which may read and write a
-	 * file whatever its mode bits, but may execute it only if some execute
-	 * bit is set.
+	 * Everything in OSv has the superuser's access to files, whatever user
+	 * id --uid made applications see: it may read and write a file whatever
+	 * its mode bits, but may execute it only if some execute bit is set.
 	 */
 	if ((flags & VEXEC) && (vp->v_mode & 0111) == 0) {
 		error = EACCES;

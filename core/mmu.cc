@@ -11,6 +11,7 @@
 #include <osv/debug.hh>
 #include "exceptions.hh"
 #include <string.h>
+#include <unistd.h>
 #include <iterator>
 #include "libc/signal.hh"
 #include <osv/align.hh>
@@ -2264,6 +2265,7 @@ int shm_file::stat(struct stat* buf)
 {
     memset(buf, 0, sizeof(*buf));
     buf->st_mode = S_IFREG;
+    buf->st_uid = getuid();
     buf->st_ino = _ino;
     buf->st_size = _size;
     return 0;
