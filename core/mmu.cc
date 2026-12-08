@@ -2414,7 +2414,7 @@ std::string procfs_maps()
                 // A file that isn't in a filesystem (a shared-memory
                 // object, an io_uring ring) has no dentry, so no path.
                 auto dentry = f_vma.file()->f_dentry.get();
-                output += osv::sprintf("%08x %02x:%02x %ld %s\n", f_vma.offset(), dev_id_major, dev_id_minor, f_vma.file_inode(), dentry ? dentry->d_path : "");
+                output += osv::sprintf("%08x %02x:%02x %ld %s\n", f_vma.offset(), dev_id_major, dev_id_minor, f_vma.file_inode(), dentry ? dentry_path(dentry).c_str() : "");
             } else {
                 output += osv::sprintf("00000000 00:00 0\n");
             }

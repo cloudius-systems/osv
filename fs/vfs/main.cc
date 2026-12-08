@@ -178,27 +178,21 @@ static int vfs_fun_at(int dirfd, const char *pathname, std::function<int(const c
         return -1;
     }
 
-    struct vnode *vp = fp->f_dentry->d_vnode;
-    vn_lock(vp);
-
     std::unique_ptr<char []> up (new char[PATH_MAX]);
     char *p = up.get();
 
-    /* build absolute path */
+    // Build the absolute path.  dentry_path() copies d_path safely without
+    // the directory's vnode lock.  Don't hold that lock across the
+    // operation either: its namei() locks each directory from the root down,
+    // which deadlocks with an *at() call through a descriptor on a
+    // descendant, which holds the descendant while it walks down through
+    // this directory.
     strlcpy(p, fp->f_dentry->d_mount->m_path, PATH_MAX);
-    strlcat(p, fp->f_dentry->d_path, PATH_MAX);
+    strlcat(p, dentry_path(fp->f_dentry.get()).c_str(), PATH_MAX);
     if (pathname) {
         strlcat(p, "/", PATH_MAX);
         strlcat(p, pathname, PATH_MAX);
     }
-
-    // The lock keeps d_path stable while it is copied: a rename of this
-    // directory replaces d_path under it.  Release it before the operation,
-    // whose namei() locks each directory from the root down.  Holding it
-    // across that deadlocks with an *at() call through a descriptor on a
-    // descendant, which holds the descendant while it walks down through
-    // this directory.
-    vn_unlock(vp);
 
     error = fun(p);
 
