@@ -104,6 +104,10 @@ public:
 
     size_t get_vring_alignment() { return _dev.get_vring_alignment();}
 
+    // True when the device refused the features this driver negotiated, so
+    // the driver could not be set up.  The driver's probe then deletes it.
+    bool features_refused() const { return _features_refused; }
+
     // Reserve up to `want` MSI-X vectors from a process-wide budget and return
     // how many are actually available.  The x86-64 IDT has only 224 usable
     // vectors (32..255) shared by every device, so a high-vCPU guest with
@@ -126,14 +130,23 @@ protected:
     bool _cap_indirect_buf;
     bool _cap_event_idx = false;
     u64 _enabled_features;
+    bool _features_refused = false;
 };
 
+// Creates the driver T for a virtio device of type ID.  A device that refuses
+// the driver's features costs only itself: the half-built driver is deleted,
+// which resets the device, and the probe reports no driver for it.
 template <typename T, u16 ID>
 hw_driver* probe(hw_device* dev)
 {
     if (auto virtio_dev = dynamic_cast<virtio_device*>(dev)) {
         if (virtio_dev->get_id() == hw_device_id(VIRTIO_VENDOR_ID, ID)) {
-            return new T(*virtio_dev);
+            auto* drv = new T(*virtio_dev);
+            if (drv->features_refused()) {
+                delete drv;
+                return nullptr;
+            }
+            return drv;
         }
     }
     return nullptr;

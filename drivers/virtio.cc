@@ -86,8 +86,9 @@ void virtio_driver::setup_features()
 }
 
 // Returns 0, or ENODEV when a modern device refuses the negotiated subset by
-// clearing FEATURES_OK. The device is then unusable, and the caller should
-// set FAILED or reset it (virtio spec 3.1.1).
+// clearing FEATURES_OK.  The device is then unusable: this sets FAILED (virtio
+// spec 3.1.1) and features_refused(), and the driver's constructor must stop
+// there.  The device is reset when the driver is deleted.
 int virtio_driver::setup_features_checked()
 {
     // Step 4 - negotiate features
@@ -118,6 +119,8 @@ int virtio_driver::setup_features_checked()
         // Step 6 - re-read device status to ensure the FEATURES_OK bit is still set
         if (!(get_dev_status() & VIRTIO_CONFIG_S_FEATURES_OK)) {
             virtio_e("%s: device refused features %llx", get_name().c_str(), (unsigned long long)subset);
+            add_dev_status(VIRTIO_CONFIG_S_FAILED);
+            _features_refused = true;
             return ENODEV;
         }
     }

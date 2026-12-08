@@ -42,6 +42,7 @@ public:
     u64 _enabled = ~0ull;
     unsigned _inits = 0;
     unsigned _features_ok_writes = 0;
+    bool _saw_failed = false;
 
     hw_device_id get_id() override { return hw_device_id(VIRTIO_VENDOR_ID, 0); }
     hw_device_type get_device_type() override { return hw_device_type::virtio_over_mmio_device; }
@@ -72,6 +73,9 @@ public:
             if (_refuse) {
                 status &= ~VIRTIO_CONFIG_S_FEATURES_OK;
             }
+        }
+        if (status & VIRTIO_CONFIG_S_FAILED) {
+            _saw_failed = true;
         }
         _status = status;
     }
@@ -109,7 +113,8 @@ static void test_modern_refusal()
     check(error == ENODEV, "refusal: setup_features_checked returns ENODEV");
     check(dev._features_ok_writes == 1, "refusal: FEATURES_OK offered once");
     check(dev._enabled == ring_features, "refusal: negotiated subset was written");
-    check(dev._status == acked, "refusal: status left for the caller, no failed bit set");
+    check(dev._status == (acked | VIRTIO_CONFIG_S_FAILED), "refusal: failed bit set, FEATURES_OK not kept");
+    check(drv.features_refused(), "refusal: features_refused() is set");
 }
 
 static void test_modern_accept()
@@ -132,6 +137,33 @@ static void test_legacy()
     check(error == 0, "legacy: setup_features_checked returns 0");
     check(dev._features_ok_writes == 0 && dev._status == acked, "legacy: FEATURES_OK not written");
     check(drv.get_indirect_buf_cap() && !drv.get_event_idx_cap(), "legacy: only offered capability recorded");
+}
+
+// A driver whose constructor negotiates, as the virtio drivers do, and stops
+// there if the device refuses.
+class probe_driver : public virtio_driver {
+public:
+    explicit probe_driver(virtio_device& dev) : virtio_driver(dev)
+    {
+        if (setup_features_checked()) {
+            return;
+        }
+        _ready = true;
+    }
+    std::string get_name() const override { return "tst-virtio-lifecycle"; }
+    bool _ready = false;
+};
+
+static void test_probe()
+{
+    fake_device refusing(true, true, ring_features);
+    check(virtio::probe<probe_driver, 0>(&refusing) == nullptr, "probe: a refusing device gets no driver");
+    check(refusing._saw_failed && refusing._status == 0, "probe: the device got the failed bit, then a reset");
+
+    fake_device accepting(true, false, ring_features);
+    auto* drv = virtio::probe<probe_driver, 0>(&accepting);
+    check(drv && static_cast<probe_driver*>(drv)->_ready, "probe: an accepting device gets its driver");
+    delete drv;
 }
 
 static void test_wrapper_accept()
@@ -163,6 +195,7 @@ int main(int argc, char** argv)
     test_modern_refusal();
     test_modern_accept();
     test_legacy();
+    test_probe();
     test_wrapper_accept();
     std::printf("SUMMARY: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
