@@ -1039,10 +1039,14 @@ struct cpu : private timer_base::client {
     timer_list timers;
     timer_base preemption_timer;
     thread* idle_thread;
-    // The idle-spin window (see do_idle()) and the number of consecutive
-    // halts. Used only by this CPU's idle thread.
-    static constexpr std::chrono::nanoseconds idle_spin_max{500000};
-    std::chrono::nanoseconds idle_spin_window = idle_spin_max;
+    // The cap of every CPU's idle-spin window (see do_idle()), from the
+    // --idle-spin-max boot option, and the largest cap the option accepts,
+    // which is also the default.
+    static constexpr std::chrono::nanoseconds idle_spin_max_limit{500000};
+    static std::chrono::nanoseconds idle_spin_max;
+    // The idle-spin window and the number of consecutive halts. Used only by
+    // this CPU's idle thread.
+    std::chrono::nanoseconds idle_spin_window{};
     unsigned idle_halt_streak = 0;
     // if true, cpu is now polling incoming_wakeups_mask
     std::atomic<bool> idle_poll = { false };
