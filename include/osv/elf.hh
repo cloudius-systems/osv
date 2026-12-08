@@ -592,6 +592,13 @@ public:
     static const ulong core_module_index;
 
     explicit program(void* base = reinterpret_cast<void*>(program_base));
+    ~program();
+    /**
+     * True when no object loaded in this program is still alive and no
+     * other thread is loading or unloading one, so the program can be
+     * destroyed and its namespace reused.
+     */
+    bool idle();
     /**
      * Load a shared library, and return an interface to it.
      *
@@ -636,6 +643,13 @@ public:
      * method which also passes any argv passed to the application.
      */
     void init_library(int argc = 0, char **argv = nullptr);
+
+    /**
+     * Forget the objects that get_library() loaded with delay_init and that
+     * init_library() has not initialized yet, for example because the
+     * application that loaded them is destroyed before it runs.
+     */
+    void discard_delayed_init();
 
     /**
      * Set the default search path for get_library().

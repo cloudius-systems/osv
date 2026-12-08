@@ -204,7 +204,11 @@ public:
 
     elf::program *program();
 private:
+    void load(bool new_program,
+              const std::unordered_map<std::string, std::string> *env,
+              const std::string& main_function_name);
     void new_program();
+    void release_namespace();
     void clone_osv_environ();
     void set_environ(const std::string &key, const std::string &value,
                      bool new_program);
@@ -227,6 +231,7 @@ private:
 
     pthread_t _thread;
     std::unique_ptr<elf::program> _program; // namespace program
+    int _namespace = -1;                    // its index, with _program
     std::vector<std::string> _args;
     std::string _command;
     int _return_code;
