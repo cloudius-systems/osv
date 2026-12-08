@@ -5,7 +5,7 @@
  * BSD license as described in the LICENSE file in the top-level directory.
  */
 
-// LC_NUMERIC in printf, scanf and strtod (Stage 1b): the decimal point, the
+// LC_NUMERIC in printf, scanf and strtod: the decimal point, the
 // ' flag's grouping and glibc's I flag, in de_DE, fr_FR (multibyte
 // separator U+202F), fa_IR (Persian outdigits), en_US and C; the results
 // are glibc 2.41's (scripts/locale-oracle/numeric-diff). Runs on OSv and,

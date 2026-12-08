@@ -43,8 +43,9 @@ static const char *cur;
  * one strto call), the same sequence in every locale.
  * C and C.UTF-8: every diff is a C-DIFF, written to $NDIFF_CLIST as
  * "cid what format" so that build.sh base can show the same cases differ
- * at the Stage 1a base (they are musl/glibc differences 1b does not
- * touch). A named locale's diff is PRE if the same case differed in C
+ * on a tree whose printf, scanf and strtod ignore LC_NUMERIC (they are
+ * musl/glibc differences that LC_NUMERIC support does not touch). A
+ * named locale's diff is PRE if the same case differed in C
  * with the same results on both sides once the locale's decimal point is
  * read as '.' and its separator dropped (so the locale changed nothing in
  * it); PRE needs C to be the first locale given. */
@@ -69,8 +70,8 @@ static char *norm(const char *s)
 }
 /* OSVHASH: FNV-1a over OSv's results of every case outside the new
  * features (scanf's ' and the I flag), equal for C and C.UTF-8 between
- * this tree and the Stage 1a base (ndiffbase) if their behaviour there is
- * unchanged */
+ * this tree and a tree without LC_NUMERIC support (ndiffbase) if their
+ * behaviour there is unchanged */
 static uint64_t osvhash;
 static int hashable(const char *fmt, int scan)
 {
@@ -85,7 +86,8 @@ static void hash(const void *p, size_t n)
 /* %a/%A of a denormal or a long double: musl writes the leading hex digit
  * as 1 and glibc does not (0x1p-1074 vs 0x0.0000000000001p-1022, 0x1.2dp+20
  * vs 0x9.6bp+17); the same value, a musl/glibc difference that predates
- * Stage 1b and is not about the locale. Counted on their own (KNOWN-HEX). */
+ * LC_NUMERIC support and is not about the locale. Counted on their own
+ * (KNOWN-HEX). */
 static int known_hex(const char *what, const char *fmt, const char *g, const char *o)
 {
 	size_t n = strlen(fmt);
@@ -129,8 +131,8 @@ static int musl_partial(const char *what, const char *in, const char *fmt, const
 }
 
 /* musl's scanf stores an overflowing integer as ULLONG_MAX cut to the
- * type (-1), glibc saturates it to the type's limit; at the Stage 1a base
- * and in C alike (C-DIFF), counted as MUSL-OVERFLOW */
+ * type (-1), glibc saturates it to the type's limit; without LC_NUMERIC
+ * support and in C alike (C-DIFF), counted as MUSL-OVERFLOW */
 static int musl_overflow(const char *what, const char *g, const char *o)
 {
 	int rg, ro, ng, no;

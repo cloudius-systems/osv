@@ -357,7 +357,7 @@ ifeq ($(conf_locale),1)
 # the named-locale data, message catalogs and libc.mo the conf1 tests need).
 # make-test-locales.sh hard-fails if localedef/msgfmt are missing, so a conf1
 # image cannot ship without the data; conf0 never enters this block, so a
-# localedef failure cannot break the conf0 build (Stage 1a F2/F3).
+# localedef failure cannot break the conf0 build.
 locale-test-data := $(out)/tests/locale-data
 locale-test-stamp := $(locale-test-data)/.stamp
 $(locale-test-stamp): $(src)/scripts/locale-oracle/make-test-locales.sh \

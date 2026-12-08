@@ -40,7 +40,8 @@ struct osv_ctype {
     const uint32_t *strindex;
 };
 
-// The LC_COLLATE tables of a loaded locale (STAGE1-FORMAT-SPEC.md section 6),
+// The LC_COLLATE tables of a loaded locale (scripts/locale-oracle/
+// LC_COLLATE-FORMAT.md describes the format),
 // validated when the category is loaded: every weight index a lookup can reach
 // names a record within the data with rules within the data, and every list
 // ends within the data in an entry that always matches, so collate.cc reads

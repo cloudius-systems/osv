@@ -35,8 +35,7 @@ rm -rf "$tmp"
 mkdir -p "$tmp/dir" "$tmp/arch/usr/lib/locale" "$tmp/default"
 # The 14 default locales, then tr_TR (case mapping) and fa_IR ar_SA my_MM
 # (alternative digits, right-to-left formats), which are not default locales,
-# and cs_CZ (the contraction "ch") and fr_CA (backward accents) for collation
-# (Stage 1c).
+# and cs_CZ (the contraction "ch") and fr_CA (backward accents) for collation.
 for l in en_US en_GB de_DE fr_FR es_ES it_IT pt_BR nl_NL sv_SE pl_PL ru_RU ja_JP zh_CN ko_KR \
          tr_TR fa_IR ar_SA my_MM cs_CZ fr_CA; do
     localedef -i $l -f UTF-8 "$tmp/dir/$l.utf8" >/dev/null 2>&1 || {
@@ -59,8 +58,8 @@ for f in dir/xx_L1/LC_CTYPE default/da_DK.utf8/LC_CTYPE; do
     [ -s "$tmp/$f" ] || { echo "localedef: no $f" >&2; exit 1; }
 done
 localedef --version | head -1 > "$tmp/localedef-version.txt"
-# Message catalogs for tst-locale-messages (msgfmt from gettext-tools). Since
-# Stage 1d a conf_locale=1 image needs these to exercise the gettext engine;
+# Message catalogs for tst-locale-messages (msgfmt from gettext-tools). A
+# conf_locale=1 image needs these to exercise the gettext engine;
 # a missing msgfmt is a hard build failure (as localedef is), so a conf1 image
 # cannot ship without them and tst-locale-messages cannot pass vacuously.
 command -v msgfmt >/dev/null 2>&1 || {

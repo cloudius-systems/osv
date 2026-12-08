@@ -275,8 +275,8 @@ static ssize_t vstrfmon_l(char *s, size_t n, locale_t loc, const char *fmt, va_l
 		char *num = malloc(k + 1);
 		if (!num) return -1;
 		snprintf(num, k + 1, "%.*Lf", (int)rp, x);
-		/* snprintf's radix is the global LC_NUMERIC decimal point (Stage 1b
-		 * printf honours LC_NUMERIC), not necessarily '.'; split on the string
+		/* snprintf's radix is the global LC_NUMERIC decimal point (printf
+		 * honours LC_NUMERIC), not necessarily '.'; split on the string
 		 * it actually used so a non-'.' radix (fr_FR ',') is not counted as a
 		 * digit. The fraction is reassembled with the LC_MONETARY point below. */
 		const char *rdx = __nl_langinfo_l((LC_NUMERIC << 16) | 0, 0);

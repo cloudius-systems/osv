@@ -536,7 +536,8 @@ bool ctype_tables(osv_locale_data *d)
 
 // ---- LC_COLLATE tables ----------------------------------------------------
 
-// Validation of a compiled LC_COLLATE (STAGE1-FORMAT-SPEC.md section 6). It
+// Validation of a compiled LC_COLLATE (scripts/locale-oracle/LC_COLLATE-FORMAT.md
+// describes the format). It
 // follows every path collate.cc's lookups can take: each first byte's entry,
 // each wide table entry, each list to its closing entry, each range's indirect
 // entries, each weight index's record and rules. The work is capped
@@ -681,9 +682,9 @@ bool collate_tables(osv_locale_data *d)
     collate_check k{b, d->size, c.nrules, item(1), item(3), item(4), item(5), item(10),
                     item(11), item(12), 1u << 23};
     uint64_t tmb = item(2), twc = item(9);
-    // table_ok gained a work budget in the Stage 1a fix round; give the
-    // LC_COLLATE wide table (a 3-level TABLEWC, same format as LC_CTYPE's)
-    // the same bound so a crafted table cannot make validation superlinear.
+    // table_ok has a work budget; give the LC_COLLATE wide table (a 3-level
+    // TABLEWC, same format as LC_CTYPE's) the same bound so a crafted table
+    // cannot make validation superlinear.
     uint64_t twc_work = max_ctype_work;
     if (tmb % 4 || k.emb % 4 || k.imb % 4 || k.wwc % 4 || k.ewc % 4 || k.iwc % 4 ||
         !k.in(tmb, 256 * 4) || !table_ok(b, d->size, twc, 4, &twc_work)) {

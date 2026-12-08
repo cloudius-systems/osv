@@ -74,7 +74,7 @@ TEST(STRING_TEST, strsignal) {
   // TODO: Disable unti we upgrade musl
   //ASSERT_STREQ("Real-time signal 14", strsignal(SIGRTMIN + 14));
 
-  // Errors (OSv carries glibc's text since Stage 1d).
+  // Errors (OSv carries glibc's texts).
   ASSERT_STREQ("Unknown signal -1", strsignal(-1)); // Too small.
   ASSERT_STREQ("Unknown signal 0", strsignal(0)); // Still too small.
   ASSERT_STREQ("Unknown signal 1234", strsignal(1234)); // Too large.

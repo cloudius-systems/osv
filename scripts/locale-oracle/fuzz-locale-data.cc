@@ -11,7 +11,7 @@
 //   scripts/locale-oracle/time-diff/build.sh    (builds time-diff/fuzz-locale-data)
 //   fuzz-locale-data <iterations> <rng-seed> <locale-dir>... [--archive <locale-archive>]
 //
-// For the LC_COLLATE paths (Stage 1c), build with collate.cc instead:
+// For the LC_COLLATE paths, build with collate.cc instead:
 //   g++ -std=gnu++17 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all
 //       -DOSV_COLLATE_HOST -Ilibc/locale scripts/locale-oracle/fuzz-locale-data.cc
 //       libc/locale/locale-data.cc libc/locale/collate.cc -o fuzz-locale-data
@@ -385,7 +385,7 @@ void read_items(const osv_locale_data &d)
             probe((1u << b) - 1);
         }
     }
-    // An accepted LC_COLLATE (Stage 1c): the collation functions on strings
+    // An accepted LC_COLLATE: the collation functions on strings
     // that reach every first byte, every list entry kind, invalid UTF-8,
     // backward runs and long position counts, and wide strings over every
     // level-1 slot of the table and the boundary values; a read outside the
@@ -804,7 +804,7 @@ void deterministic()
         if (s.cat != 0 && s.cat != 3) {
             negative(s, "truncated by one byte", [](char *, size_t &sz) { sz -= 1; });
         }
-        // (Stage 1c: LC_COLLATE's truncation is tested with its tables below.)
+        // (LC_COLLATE's truncation is tested with its tables below.)
         negative(s, "nstrings huge", [](char *b, size_t &) { wr(b + 4, 0xffffffff); });
         negative(s, "nstrings past the end", [](char *b, size_t &sz) { wr(b + 4, sz / 4); });
         // The fewest items glibc 2.41 accepts (measured): LC_CTYPE 86, the
@@ -853,7 +853,7 @@ void deterministic()
             ctype_work(s);
         }
         if (s.cat == 3 && rd(s.buf + rd(s.buf + 8))) {
-            // Stage 1c: the LC_COLLATE tables are parsed (locale-data.cc
+            // The LC_COLLATE tables are parsed (locale-data.cc
             // collate_tables), so each of these must be rejected.
             auto item = [](char *b, uint32_t i) { return rd(b + 8 + 4 * size_t(i)); };
             // The first byte with a list, and its list's first entry.
@@ -930,10 +930,9 @@ void deterministic()
             negative(s, "tablewc header past end", [&](char *b, size_t &sz) { wr(b + 8 + 4 * 9, sz - 8); });
             negative(s, "tablewc n1 huge", [&](char *b, size_t &) { wr(b + item(b, 9) + 4, 0x7fffffff); });
             // The LC_COLLATE wide table is validated by table_ok, the same
-            // routine the Stage 1a fix round gave a work budget. This stack
-            // re-merge must keep passing that budget for the collate twc call
-            // (a dropped arg fails to compile at conf1 - the build is the
-            // compile-time gate); the ctype-work negatives below exercise the
+            // routine, with its work budget. collate_tables() must keep
+            // passing that budget for the wide table (a dropped argument fails
+            // to compile at conf1); the ctype-work negatives below exercise the
             // budget/cap at runtime through the same table_ok code path and
             // fail if the cap or budget is removed (verified by a planted
             // defect). n1 huge above and the m2/offset checks below cover the
@@ -1002,8 +1001,8 @@ void random_input(std::mt19937_64 &rng)
                 idx_end = s.size;
             }
             // LC_CTYPE: half the time a word of a table header or a level-1/2
-            // offset of a table (Stage 1a-2: the tables are parsed).
-            // LC_COLLATE (Stage 1c): half the time a TABLEMB entry, a word
+            // offset of a table (the tables are parsed).
+            // LC_COLLATE: half the time a TABLEMB entry, a word
             // of the wide table's header or level 1/2/3, or a word of a list.
             // The seed may be mutated already, so every read is checked; the
             // caller checks the returned offset.
