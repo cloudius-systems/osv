@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/poll.h>
+#include <sys/stat.h>
 
 struct pipe_writer {
     pipe_buffer_ref buf;
@@ -34,6 +35,7 @@ public:
     virtual int read(uio* data, int flags) override;
     virtual int write(uio* data, int flags) override;
     virtual int poll(int events) override;
+    virtual int stat(struct stat* s) override;
     virtual int close() override;
 private:
     pipe_writer* writer = nullptr;
@@ -72,6 +74,19 @@ int pipe_file::poll(int events)
     } else {
         return reader->buf->read_events() & events;
     }
+}
+
+int pipe_file::stat(struct stat* s)
+{
+    special_file::stat(s);
+    // A FIFO owned by its creator. Both ends report the same inode number,
+    // as on Linux: that of the pipe they share.
+    s->st_mode = S_IFIFO | S_IRUSR | S_IWUSR;
+    s->st_uid = getuid();
+    s->st_gid = getgid();
+    pipe_buffer* buf = (f_flags & FWRITE) ? writer->buf.get() : reader->buf.get();
+    s->st_ino = reinterpret_cast<uintptr_t>(buf);
+    return 0;
 }
 
 int pipe_file::close()

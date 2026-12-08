@@ -10,6 +10,8 @@
  */
 
 #include <sys/errno.h>
+#include <sys/stat.h>
+#include <string.h>
 
 #include <osv/file.h>
 
@@ -33,12 +35,17 @@ int special_file::ioctl(ulong comm, void* data)
 
 int special_file::stat(struct stat* s)
 {
-    /* FIXME: There is no reasonable errno to return here; Posix, Linux and
-     * BSD all seem to support fstat() on all kinds of file descriptors,
-     * offering some partial information (such as the user id of the object's
-     * owner) as much as it makes sense. We should do the same.
+    /* Posix, Linux and BSD support fstat() on every kind of file descriptor,
+     * with partial information. By default, report what Linux reports for
+     * its anonymous files (eventfd, epoll, signalfd, inotify): no file type,
+     * mode 0600, owned by root. Special files that have a type, such as
+     * pipes and sockets, override this.
      */
-    return EBADF;
+    memset(s, 0, sizeof(*s));
+    s->st_mode = S_IRUSR | S_IWUSR;
+    s->st_nlink = 1;
+    s->st_blksize = 4096;
+    return 0;
 }
 
 int special_file::chmod(mode_t m)
