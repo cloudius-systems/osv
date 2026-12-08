@@ -79,12 +79,6 @@ virtio_driver::~virtio_driver()
     free_queues();
 }
 
-void virtio_driver::setup_features()
-{
-    int error = setup_features_checked();
-    assert(error == 0);
-}
-
 // Returns 0, or ENODEV when a modern device refuses the negotiated subset by
 // clearing FEATURES_OK.  The device is then unusable: this sets FAILED (virtio
 // spec 3.1.1) and features_refused(), and the driver's constructor must stop

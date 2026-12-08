@@ -40,7 +40,6 @@
 
 #include <cerrno>
 #include <cstdio>
-#include <cstdlib>
 #include <string>
 
 using namespace virtio;
@@ -123,7 +122,6 @@ class fake_driver : public virtio_driver {
 public:
     explicit fake_driver(virtio_device& dev) : virtio_driver(dev) {}
     std::string get_name() const override { return "tst-virtio-lifecycle"; }
-    using virtio_driver::setup_features;
     using virtio_driver::setup_features_checked;
 };
 
@@ -247,38 +245,13 @@ static void test_driver_probes()
     probe_refused("virtio-balloon", VIRTIO_ID_BALLOON, virtio::balloon::probe);
 }
 
-static void test_wrapper_accept()
+int main()
 {
-    // The compatibility wrapper existing drivers call: same success path.
-    fake_device dev(true, false, ring_features);
-    fake_driver drv(dev);
-    drv.setup_features();
-    check(dev._status == (acked | VIRTIO_CONFIG_S_FEATURES_OK), "wrapper: setup_features accepts as before");
-}
-
-// Existing drivers keep the fail-stop wrapper: run with "wrapper-refusal" to
-// prove it still aborts on refusal (the expected console line is the
-// assertion, so this mode never prints SUMMARY).
-static void wrapper_refusal()
-{
-    fake_device dev(true, true, ring_features);
-    fake_driver drv(dev);
-    drv.setup_features();
-    std::printf("FAIL: wrapper returned after refusal\n");
-}
-
-int main(int argc, char** argv)
-{
-    if (argc > 1 && std::string(argv[1]) == "wrapper-refusal") {
-        wrapper_refusal();
-        return 1;
-    }
     test_modern_refusal();
     test_modern_accept();
     test_legacy();
     test_probe();
     test_driver_probes();
-    test_wrapper_accept();
     std::printf("SUMMARY: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }
