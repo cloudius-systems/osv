@@ -82,11 +82,13 @@ fs::fs(virtio_device& virtio_dev)
     : virtio_driver(virtio_dev), _map_align(-1)
 {
     _driver_name = "virtio-fs";
-    _id = _instance++;
-    virtio_i("VIRTIO FS INSTANCE %d\n", _id);
 
     // Steps 4, 5 & 6 - negotiate and confirm features
-    setup_features();
+    if (setup_features_checked()) {
+        return;
+    }
+    _id = _instance++;
+    virtio_i("VIRTIO FS INSTANCE %d\n", _id);
     read_config();
     if (_config.num_queues < 1) {
         virtio_i("Expected at least one request queue -> baling out!\n");

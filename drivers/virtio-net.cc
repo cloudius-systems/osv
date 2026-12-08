@@ -241,7 +241,9 @@ bool net::ack_irq()
 void net::init()
 {
     // Steps 4, 5 & 6 - negotiate and confirm features
-    setup_features();
+    if (setup_features_checked()) {
+        return;
+    }
     read_config();
 
     // Step 7 - generic init of virtqueues
@@ -250,9 +252,12 @@ void net::init()
 
 net::net(virtio_device& dev)
     : virtio_driver(dev),
+    _driver_name("virtio-net"),
     _pre_init(this)
 {
-    _driver_name = "virtio-net";
+    if (features_refused()) {
+        return;
+    }
     virtio_i("VIRTIO NET INSTANCE");
     _id = _instance++;
 
@@ -480,8 +485,10 @@ net::~net()
     // Since this will involve the rework of the virtio layer - make it for
     // all virtio drivers in a separate patchset.
 
-    ether_ifdetach(_ifn);
-    if_free(_ifn);
+    if (_ifn) {
+        ether_ifdetach(_ifn);
+        if_free(_ifn);
+    }
 }
 
 void net::read_config()
@@ -1126,9 +1133,13 @@ hw_driver* net::probe(hw_device* dev)
         if (virtio_dev->get_id() == hw_device_id(VIRTIO_VENDOR_ID, VIRTIO_ID_NET)) {
             if (opt_maxnic && maxnic-- <= 0) {
                 return nullptr;
-            } else {
-                return aligned_new<net>(*virtio_dev);
             }
+            auto* drv = aligned_new<net>(*virtio_dev);
+            if (drv->features_refused()) {
+                aligned_new_deleter<net>()(drv);
+                return nullptr;
+            }
+            return drv;
         }
     }
 

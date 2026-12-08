@@ -30,7 +30,9 @@ balloon::balloon(virtio_device& dev)
     , _thread(sched::thread::make([&] { worker(); },
               sched::thread::attr().name("virtio-balloon")))
 {
-    setup_features();
+    if (setup_features_checked()) {
+        return;
+    }
     probe_virt_queues();
 
     _inflate_queue = get_virt_queue(0);

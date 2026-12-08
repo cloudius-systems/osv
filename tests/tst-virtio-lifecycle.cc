@@ -10,7 +10,33 @@
 // constructor and feature negotiation run unmodified and every status write
 // is observed.
 
+// The BSD network headers virtio-net.hh includes need what the kernel build
+// defines for them.
+#define __BSD_VISIBLE 1
+
 #include "drivers/virtio.hh"
+#include <osv/drivers_config.h>
+#include <osv/kernel_config_networking_stack.h>
+#include <osv/sched.hh>
+#if CONF_drivers_virtio_blk
+#include "drivers/virtio-blk.hh"
+#endif
+#if CONF_drivers_virtio_scsi
+#include "drivers/virtio-scsi.hh"
+#endif
+#if CONF_drivers_virtio_fs
+#include "drivers/virtio-fs.hh"
+#endif
+#if CONF_drivers_virtio_rng
+#include "drivers/virtio-rng.hh"
+#endif
+#if CONF_networking_stack && CONF_drivers_virtio_net
+#include "drivers/virtio-net.hh"
+#endif
+#include "drivers/virtio-balloon.hh"
+
+#include <dev/random/randomdev.h>
+#include <dev/random/live_entropy_sources.h>
 
 #include <cerrno>
 #include <cstdio>
@@ -43,8 +69,9 @@ public:
     unsigned _inits = 0;
     unsigned _features_ok_writes = 0;
     bool _saw_failed = false;
+    u16 _type = 0;          // the virtio device type get_id() reports
 
-    hw_device_id get_id() override { return hw_device_id(VIRTIO_VENDOR_ID, 0); }
+    hw_device_id get_id() override { return hw_device_id(VIRTIO_VENDOR_ID, _type); }
     hw_device_type get_device_type() override { return hw_device_type::virtio_over_mmio_device; }
     void print() override {}
     void reset() override {}
@@ -166,6 +193,60 @@ static void test_probe()
     delete drv;
 }
 
+// Threads whose name starts with "virtio-", the prefix of every virtio
+// driver's threads.
+static unsigned virtio_threads()
+{
+    unsigned n = 0;
+    sched::with_all_threads([&](sched::thread& t) {
+        if (t.name().compare(0, 7, "virtio-") == 0) {
+            ++n;
+        }
+    });
+    return n;
+}
+
+// Probes a driver of this kernel on a modern device of its type that refuses
+// every feature set.  The guest must keep running: the probe gives no driver,
+// the device is left FAILED and then reset, no thread the driver's
+// constructor made is left behind, and the list of entropy sources does not
+// become empty.  Deleting a refused virtio-rng driver must not unregister the
+// running virtio-rng's source; the last check sees that only when it is the
+// guest's only source, as on a CPU without RDRAND or RNDR.
+static void probe_refused(const char* name, u16 type, hw_driver* (*probe)(hw_device*))
+{
+    fake_device dev(true, true, ring_features);
+    dev._type = type;
+    unsigned threads = virtio_threads();
+    bool no_sources = live_entropy_sources_empty();
+    hw_driver* drv = probe(&dev);
+    std::string n(name);
+    check(drv == nullptr, (n + ": a refusing device gets no driver").c_str());
+    check(dev._saw_failed && dev._status == 0, (n + ": the device got the failed bit, then a reset").c_str());
+    check(virtio_threads() == threads, (n + ": no driver thread left behind").c_str());
+    check(live_entropy_sources_empty() == no_sources, (n + ": the entropy sources are unchanged").c_str());
+}
+
+static void test_driver_probes()
+{
+#if CONF_drivers_virtio_blk
+    probe_refused("virtio-blk", VIRTIO_ID_BLOCK, virtio::blk::probe);
+#endif
+#if CONF_drivers_virtio_scsi
+    probe_refused("virtio-scsi", VIRTIO_ID_SCSI, virtio::scsi::probe);
+#endif
+#if CONF_drivers_virtio_fs
+    probe_refused("virtio-fs", VIRTIO_ID_FS, virtio::fs::probe);
+#endif
+#if CONF_drivers_virtio_rng
+    probe_refused("virtio-rng", VIRTIO_ID_RNG, virtio::rng::probe);
+#endif
+#if CONF_networking_stack && CONF_drivers_virtio_net
+    probe_refused("virtio-net", VIRTIO_ID_NET, virtio::net::probe);
+#endif
+    probe_refused("virtio-balloon", VIRTIO_ID_BALLOON, virtio::balloon::probe);
+}
+
 static void test_wrapper_accept()
 {
     // The compatibility wrapper existing drivers call: same success path.
@@ -196,6 +277,7 @@ int main(int argc, char** argv)
     test_modern_accept();
     test_legacy();
     test_probe();
+    test_driver_probes();
     test_wrapper_accept();
     std::printf("SUMMARY: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;

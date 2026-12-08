@@ -42,7 +42,9 @@ rng::rng(virtio_device& dev)
     , _thread(sched::thread::make([&] { worker(); }, sched::thread::attr().name("virtio-rng")))
 {
     // Steps 4, 5 & 6 - negotiate and confirm features
-    setup_features();
+    if (setup_features_checked()) {
+        return;
+    }
 
     // Step 7 - generic init of virtqueues
     probe_virt_queues();
@@ -91,8 +93,12 @@ rng::rng(virtio_device& dev)
 
 rng::~rng()
 {
-    live_entropy_source_deregister(&vrng);
-    s_hwrng = nullptr;
+    // Only the instance that registered the entropy source unregisters it:
+    // a refused device's driver never did.
+    if (s_hwrng == this) {
+        live_entropy_source_deregister(&vrng);
+        s_hwrng = nullptr;
+    }
 }
 
 size_t rng::get_random_bytes(char* buf, size_t size)
