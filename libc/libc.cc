@@ -155,11 +155,6 @@ LFS64(setrlimit);
 #undef prlimit64
 LFS64(prlimit);
 
-uid_t geteuid()
-{
-    return 0;
-}
-
 int sched_yield()
 {
     sched::thread::yield();

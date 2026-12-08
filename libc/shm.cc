@@ -67,6 +67,7 @@ static void shm_record_new(const fileref& f, key_t key, size_t segsz, int shmflg
 {
     struct shmid_ds ds = {};
     ds.shm_perm.__key = key;
+    ds.shm_perm.uid = ds.shm_perm.cuid = geteuid();
     ds.shm_perm.mode = shmflg & 0777;
     ds.shm_segsz = segsz;
     ds.shm_cpid = getpid();

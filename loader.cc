@@ -99,6 +99,8 @@ extern "C" {
     void rofs_disable_cache();
 }
 
+void osv_set_app_uid(uid_t uid);
+
 void premain()
 {
     arch_init_early_console();
@@ -167,6 +169,7 @@ static bool opt_verbose = false;
 static std::string opt_chdir;
 static bool opt_bootchart = false;
 static std::vector<std::string> opt_ip;
+static int opt_uid = 0;
 static std::string opt_defaultgw;
 static std::string opt_nameserver;
 static std::string opt_redirect;
@@ -217,6 +220,7 @@ static void usage()
         "  --console=arg         select console driver\n"
         "  --env=arg             set Unix-like environment variable (putenv())\n"
         "  --cwd=arg             set current working directory\n"
+        "  --uid=arg             run applications as this user id, not root\n"
         "  --bootchart           perform a test boot measuring a time distribution of\n"
         "                        the various operations\n\n"
 #if CONF_networking_stack
@@ -390,6 +394,13 @@ static void parse_options(int loader_argc, char** loader_argv)
             printf("Ignoring '--cwd' options after the first.");
         }
         opt_chdir = v.front();
+    }
+
+    if (options::option_value_exists(options_values, "uid")) {
+        opt_uid = options::extract_option_int_value(options_values, "uid", handle_parse_error);
+        if (opt_uid < 0) {
+            handle_parse_error("the argument for option '--uid' must not be negative");
+        }
     }
 
     if (options::option_value_exists(options_values, "ip")) {
@@ -769,6 +780,11 @@ void* do_main_thread(void *_main_args)
             dup(fd);
         }
     }
+
+    // Only now, so that the boot's own work (mounting filesystems, importing
+    // extra ZFS pools) runs as root, and every command, those in /init
+    // included, as the --uid user.
+    osv_set_app_uid(opt_uid);
 
     auto commands = prepare_commands(app_cmdline);
 
