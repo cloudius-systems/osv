@@ -75,11 +75,19 @@ int main(int argc, char** argv)
         }
         error(get_mempolicy(nullptr, nullptr, 0, nullptr, 1), EINVAL);
         error(get_mempolicy(&p, nullptr, 0, reinterpret_cast<void*>(1), 0), EINVAL);
+        // One node: the node of any address is 0, and addr is not read.
         for (int flags : {2, 3}) {
             for (void* addr : {static_cast<void*>(nullptr), reinterpret_cast<void*>(1), static_cast<void*>(m)}) {
-                error(get_mempolicy(&p, m, 65, addr, flags), EOPNOTSUPP);
-                assert(p == -77 && m[0] == ~0UL);
+                p = -77; m[0] = ~0UL;
+                assert(get_mempolicy(&p, m, 65, addr, flags) == 0);
+                assert(p == 0 && m[0] == 0 && m[1] == ~0UL);
             }
+        }
+        p = -77; m[0] = ~0UL;
+        topology(2, true, {{0x1000, 0x1000, 0, false}, {0x4000, 0x1000, 1, false}});
+        for (int flags : {2, 3}) {
+            error(get_mempolicy(&p, m, 65, m, flags), EOPNOTSUPP);
+            assert(p == -77 && m[0] == ~0UL);
         }
     } else if (!strcmp(test, "reset")) {
         assert(set_mempolicy(0, nullptr, 0) == 0);
@@ -123,10 +131,45 @@ int main(int argc, char** argv)
             }
         }
     } else if (!strcmp(test, "placement")) {
-        for (int mode : {1,2,3,4,5,6, 1<<14, 1<<15, 2|(1<<13), 5|(1<<13)}) {
-            error(set_mempolicy(mode, nullptr, 0), EOPNOTSUPP);
+        // One node: what one-node Linux accepts and refuses.
+        const int relative = 1 << 14, fixed = 1 << 15, balancing = 1 << 13;
+        unsigned long none = 0, node0 = 1, node1 = 2, both = 3, high[2] = {0, 1};
+        for (int mode : {1, 2, 3, 5, 6, 2|balancing, 2|fixed, 3|fixed}) {
+            assert(set_mempolicy(mode, &node0, 65) == 0);
+            assert(set_mempolicy(mode, &both, 65) == 0);
+            error(set_mempolicy(mode, &node1, 65), EINVAL);
+            error(set_mempolicy(mode, high, 66), EINVAL);
         }
-        for (int mode : {-1,7,8, 1<<12, (1<<14)|(1<<15), 1<<13}) {
+        for (int mode : {1|relative, 2|relative, 3|relative}) {
+            assert(set_mempolicy(mode, &node1, 65) == 0);
+            assert(set_mempolicy(mode, high, 66) == 0);
+        }
+        for (int mode : {2, 3, 5, 6, 2|relative}) {
+            error(set_mempolicy(mode, nullptr, 0), EINVAL);
+            error(set_mempolicy(mode, &none, 65), EINVAL);
+        }
+        assert(set_mempolicy(1, nullptr, 0) == 0);
+        assert(set_mempolicy(1, &none, 65) == 0);
+        assert(set_mempolicy(1, &node0, 1) == 0);
+        error(set_mempolicy(1|fixed, &none, 65), EINVAL);
+        error(set_mempolicy(1|relative, nullptr, 0), EINVAL);
+        assert(set_mempolicy(4, nullptr, 0) == 0);
+        assert(set_mempolicy(4, &none, 65) == 0);
+        error(set_mempolicy(4, &node0, 65), EINVAL);
+        error(set_mempolicy(4|fixed, nullptr, 0), EINVAL);
+        assert(set_mempolicy(relative, nullptr, 0) == 0);
+        assert(set_mempolicy(fixed, &none, 65) == 0);
+        error(set_mempolicy(fixed, &node0, 65), EINVAL);
+        error(set_mempolicy(2, &node0, 0), EINVAL);
+        error(set_mempolicy(2, &node0, 32770), EINVAL);
+        // Two nodes: OSv cannot place memory, so only the default is accepted.
+        topology(2, true, {{0x1000, 0x1000, 0, false}, {0x4000, 0x1000, 1, false}});
+        for (int mode : {1, 2, 3, 4, 5, 6, relative, fixed, 2|balancing, 5|balancing}) {
+            error(set_mempolicy(mode, nullptr, 0), EOPNOTSUPP);
+            error(set_mempolicy(mode, &node0, 65), EOPNOTSUPP);
+        }
+        assert(set_mempolicy(0, nullptr, 0) == 0);
+        for (int mode : {-1, 7, 8, 1<<12, relative|fixed, balancing, 1|balancing}) {
             error(set_mempolicy(mode, nullptr, 0), EINVAL);
         }
     } else if (!strcmp(test, "cpu")) {

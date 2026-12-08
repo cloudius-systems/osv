@@ -21,20 +21,21 @@ virtual-address translation or guessed node0.
   as in native Linux; optional mode output is initialized to0.
 - MPOL_F_NODE without ADDR: EINVAL under DEFAULT. Linux uses this to query the
   next interleave allocation, not the current CPU node.
-- ADDR, with or without NODE: EOPNOTSUPP. No address is dereferenced, translated,
-  faulted in or reported as successfully placed, including NULL and invalid
-  addresses. This is deliberately not Linux's mapped-address/EFAULT behavior.
+- ADDR, with or without NODE: on one node, MPOL_DEFAULT and an empty mask, or
+  node 0 with NODE, as one-node Linux returns, without looking at `addr`. On two
+  or more nodes, EOPNOTSUPP: OSv cannot find the node of an address.
 - Unknown bits or MEMS_ALLOWED combined with NODE/ADDR: EINVAL. Nonnull `addr`
   without ADDR (except MEMS_ALLOWED) is EINVAL.
 
-`set_mempolicy` accepts only unmodified MPOL_DEFAULT and an effective empty mask.
-This resets no placement state because no nondefault policy can be installed.
-Modes PREFERRED, BIND, INTERLEAVE, LOCAL, PREFERRED_MANY, WEIGHTED_INTERLEAVE and
-recognized STATIC_NODES/RELATIVE_NODES modifiers return EOPNOTSUPP, even when
-empty. Unknown mode/bits, STATIC+RELATIVE together, and NUMA_BALANCING except
-with BIND/PREFERRED_MANY return EINVAL. Recognized unsupported requests fail
-before reading the mask; their Linux placement validation is not emulated.
-No successful no-op BIND or preferred placement is advertised.
+`set_mempolicy` on one node accepts what one-node Linux accepts, because every
+page is on node 0 anyway: BIND, PREFERRED, INTERLEAVE, PREFERRED_MANY and
+WEIGHTED_INTERLEAVE with a mask that names node 0 (or any non-empty mask with
+RELATIVE_NODES), PREFERRED with an empty mask, LOCAL, and DEFAULT with an empty
+mask. A mask that names only other nodes, or none where the mode needs one, is
+EINVAL. No policy is kept: `get_mempolicy` still reports MPOL_DEFAULT. On two or
+more nodes OSv cannot place memory, so every mode but DEFAULT is EOPNOTSUPP.
+Unknown mode/bits, STATIC+RELATIVE together, and NUMA_BALANCING except with
+BIND/PREFERRED_MANY are EINVAL.
 
 ## Mask count convention and deliberate native divergence (64-bit only)
 
