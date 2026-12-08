@@ -32,7 +32,7 @@
 //   index past the forms present is form 0. errno is preserved.
 //
 // Not as glibc: a bound codeset that is not UTF-8 returns the msgid (glibc
-// converts; Stage 1d converts to UTF-8 only); glibc remembers translations it
+// converts; OSv converts to UTF-8 only); glibc remembers translations it
 // found and keeps them after LANGUAGE changes until textdomain(), setlocale()
 // or a binding changes, OSv reads LANGUAGE on every call; a plural expression
 // dividing by zero gives the default form (glibc raises SIGFPE).

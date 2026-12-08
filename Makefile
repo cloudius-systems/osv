@@ -1266,9 +1266,9 @@ libc += errno/strerror.o
 libc += locale/messages.o
 
 musl += locale/catclose.o
-# __mo_lookup.o and pleval.o (musl's gettext internals) are dead since
-# Stage 1d: gettext.cc owns .mo lookup and plural evaluation in both configs
-# (conf0's intl.c stub is a msgid passthrough). Dropped. catopen/catgets/
+# __mo_lookup.o and pleval.o (musl's gettext internals) are not built:
+# gettext.cc owns .mo lookup and plural evaluation in both configs
+# (conf0's intl.c stub is a msgid passthrough). catopen/catgets/
 # catclose stay: they are the POSIX catgets API, unrelated to gettext.
 musl += locale/catgets.o
 libc += locale/catopen.o

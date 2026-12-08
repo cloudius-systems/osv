@@ -5,9 +5,9 @@
 # BSD license as described in the LICENSE file in the top-level directory.
 #
 # osv-english.sh <osv tree> <lmp binary> <out dir>: the English messages OSv
-# printed before Stage 1d (musl 1.2.1's strerror, strsignal, gai_strerror,
-# regerror, built for Linux untranslated) against glibc's (lmp C all), and the
-# list of every difference.
+# printed before it carried glibc's texts (musl 1.2.1's strerror, strsignal,
+# gai_strerror, regerror, built for Linux untranslated) against glibc's (lmp C
+# all), and the list of every difference.
 O=$1; L=$2; D=$3; H=$(cd "$(dirname "$0")" && pwd); mkdir -p $D; T=$(mktemp -d); trap 'find $T -delete' EXIT
 M=$O/musl/src
 cat > $T/main.c <<'CC'

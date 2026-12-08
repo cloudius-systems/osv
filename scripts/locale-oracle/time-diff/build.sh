@@ -24,7 +24,7 @@ gcc $S -c -o o/fmdiff.o fmdiff.c
 gcc $S -o fmd o/fmdiff.o o/strfmon.o o/shim.o -lm
 gcc $F -c -o o/rpmatch.o src/rpmatch.c
 # The fuzz harness supplies the shim's locale functions itself (no shim.o).
-# Since Stage 1c the merged harness also drives LC_COLLATE (osv_strcoll etc.),
+# The merged harness also drives LC_COLLATE (osv_strcoll etc.),
 # so it links collate.cc built with -DOSV_COLLATE_HOST (which compiles out the
 # OSv libc entry points and leaves the osv_ host functions the harness calls).
 X="-std=gnu++17 $S -I$T/libc/locale"

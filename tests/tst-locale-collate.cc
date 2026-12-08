@@ -5,7 +5,7 @@
  * BSD license as described in the LICENSE file in the top-level directory.
  */
 
-// Collation in named locales (Stage 1c, conf_locale=1): for each locale of
+// Collation in named locales (conf_locale=1): for each locale of
 // tst-locale-collate-words.h, the word list sorted with strcoll must be the
 // list glibc sorted (tst-locale-collate.inc, generated on Linux from the
 // same compiled data by scripts/locale-oracle/collate/gen-collate-expected.c),
