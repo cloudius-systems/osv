@@ -1293,13 +1293,17 @@ hw_driver* net::probe(hw_device* dev)
 {
     if (auto virtio_dev = dynamic_cast<virtio_device*>(dev)) {
         if (virtio_dev->get_id() == hw_device_id(VIRTIO_VENDOR_ID, VIRTIO_ID_NET)) {
-            if (opt_maxnic && maxnic-- <= 0) {
+            if (opt_maxnic && maxnic <= 0) {
                 return nullptr;
             }
             auto* drv = aligned_new<net>(*virtio_dev);
             if (drv->features_refused()) {
                 aligned_new_deleter<net>()(drv);
                 return nullptr;
+            }
+            // A NIC whose device refused its features does not count.
+            if (opt_maxnic) {
+                maxnic--;
             }
             return drv;
         }
