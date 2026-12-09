@@ -13,10 +13,11 @@
 // scripts/tests/test_9p.py), identity refusal and a bad aname, then the
 // files test_9p.py prepared in the export: contents, reads across iounit
 // chunks, directory listings across several Rreaddir replies, hard link
-// identity, and the (w) group. "peer IP PORT": the fault peer of
-// test_9p.py, one connection per case: mount failures, then lookup, open,
-// read and readdir faults. A failed mount must leave nothing mounted; the
-// peer and diod report any fid left unclunked.
+// identity, and the (w) group (writes through the open fid). "peer IP
+// PORT": the fault peer of test_9p.py, one connection per case: mount
+// failures, then lookup, open, read and readdir faults. A failed mount
+// must leave nothing mounted; the peer and diod report any fid left
+// unclunked.
 
 #include <limits.h>
 #include <sys/mount.h>
@@ -453,15 +454,33 @@ static void files(const char* ip, const char* port, unsigned long uid,
     }
     puts("PASS: diod hardlink identity");
 
-    // (w): VOP_WRITE has no file, so it cannot use the open fid; until a
-    // per-open write hook exists, writes are refused and the host file
-    // keeps its bytes (test_9p.py checks out after this run).
-    fd = open((a + "/out").c_str(), O_WRONLY);
-    require(fd >= 0, "(w) open out for writing");
-    require(write(fd, "x", 1) == -1 && errno == EOPNOTSUPP,
-            "(w) write is EOPNOTSUPP");
-    require(close(fd) == 0, "(w) close");
-    puts("PASS: (w) write unsupported");
+    // (w): writes go through the open fid. 200000 bytes at msize 65536
+    // take four Twrites (iounit 65512); then a pwrite inside the file, and
+    // an O_APPEND write that lands at the server's size. test_9p.py checks
+    // the host file after this run.
+    fd = open((a + "/wr").c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+    require(fd >= 0, "(w) create wr");
+    std::vector<char> w(200000);
+    for (size_t i = 0; i < w.size(); i++) {
+        w[i] = char(i % 241);
+    }
+    require(write(fd, w.data(), w.size()) == ssize_t(w.size()),
+            "(w) a write spanning chunks writes every byte");
+    require(pwrite(fd, "XY", 2, 1000) == 2, "(w) pwrite inside the file");
+    require(fstat(fd, &st) == 0 && st.st_size == 200000, "(w) fstat size");
+    require(close(fd) == 0, "(w) close wr");
+    fd = open((a + "/wr").c_str(), O_WRONLY | O_APPEND);
+    require(fd >= 0 && write(fd, "end\n", 4) == 4 && close(fd) == 0,
+            "(w) O_APPEND write");
+    w[1000] = 'X';
+    w[1001] = 'Y';
+    std::string want(w.begin(), w.end());
+    require(slurp(a + "/wr") == want + "end\n",
+            "(w) read back what was written");
+    fd = open((a + "/hello").c_str(), O_RDONLY);
+    require(fd >= 0 && write(fd, "x", 1) == -1 && errno == EBADF
+            && close(fd) == 0, "(w) a read-only open cannot write");
+    puts("PASS: (w) write through the open fid");
 
     // Everything is closed: only the root's fid is left.
     unsigned live = session_of(a).fids();
@@ -656,8 +675,8 @@ static void changes(const char* ip, const char* port, unsigned long uid,
     require(stat((a + "/kept").c_str(), &st2) == 0 && st2.st_ino == st.st_ino,
             "the name is the created object");
     require(read(fd, buf, 1) == 0, "a new file reads EOF");
-    require(write(fd, "x", 1) == -1 && errno == EOPNOTSUPP,
-            "(w) write to a created file is EOPNOTSUPP");
+    require(write(fd, "x", 1) == 1 && pread(fd, buf, 2, 0) == 1
+            && buf[0] == 'x', "(w) write to a created file, read it back");
     require(close(fd) == 0, "close kept");
     require(open((a + "/kept").c_str(), O_CREAT | O_EXCL | O_RDWR, 0640) == -1
             && errno == EEXIST, "O_EXCL on an existing name");

@@ -6,9 +6,10 @@
  */
 
 // 9P2000.L vnode operations. Lookup walks one name and asks Tgetattr;
-// open clones the vnode's fid and Tlopens it; read and readdir use the open
-// fid; close clunks it. Write returns EOPNOTSUPP: VOP_WRITE has no file, so
-// it cannot name the open fid it would be authorized by.
+// open clones the vnode's fid and Tlopens it; read, write and readdir use
+// the open fid; close clunks it. Write is vop_write_file, which gets the
+// open file: the vnode-only vop_write cannot name the fid a write is
+// authorized by, so it returns EOPNOTSUPP.
 // Layouts: diod protocol.md (commit 481911e8).
 
 #include "9p.hh"
@@ -319,6 +320,68 @@ int p9_read(vnode* vp, file* fp, uio* uio, int)
     return 0;
 }
 
+// Copies n bytes from the uio's current position without consuming them.
+void peek(const uio* uio, uint8_t* dst, size_t n)
+{
+    for (int i = 0; n > 0 && i < uio->uio_iovcnt; i++) {
+        size_t c = std::min(n, uio->uio_iov[i].iov_len);
+        memcpy(dst, uio->uio_iov[i].iov_base, c);
+        dst += c;
+        n -= c;
+    }
+}
+
+// Twrites of at most iounit through the open fid, at the caller's offset,
+// or with O_APPEND at the server's size (from Tgetattr just before; another
+// client may append in between, as with Linux v9fs). A short count is
+// written again from where it stopped; a zero count is EIO. An error after
+// some bytes moved returns those bytes.
+int p9_write_file(vnode* vp, file* fp, uio* uio, int ioflag)
+{
+    if (vp->v_type == VDIR) {
+        return EISDIR;
+    }
+    if (uio->uio_offset < 0) {
+        return EINVAL;
+    }
+    auto* os = os_of(fp);
+    auto& ms = ms_of(vp);
+    if (ioflag & IO_APPEND) {
+        p9::attr a;
+        if (int rc = p9::getattr(ms, os->fid, a)) {
+            return rc;
+        }
+        uio->uio_offset = off_t(a.size);
+    }
+    bool moved = false;
+    while (uio->uio_resid > 0) {
+        uint32_t n = uint32_t(std::min<ssize_t>(uio->uio_resid, os->iounit));
+        p9::bytes body;
+        put_le(body, os->fid, 4);
+        put_le(body, uint64_t(uio->uio_offset), 8);
+        put_le(body, n, 4);
+        size_t at = body.size();
+        body.resize(at + n);
+        peek(uio, body.data() + at, n);
+        p9::frame r;
+        if (int rc = ms.s->rpc(p9::Twrite, body, r, ms.d())) {
+            return moved ? 0 : rc; // bytes already moved are returned
+        }
+        uint32_t got = uint32_t(le(r.body.data(), 4)); // <= n, checked
+        if (got == 0) {
+            return moved ? 0 : EIO;
+        }
+        // Consume only what the server took (uiomove() copies the same
+        // bytes over the request body again, which is harmless).
+        uiomove(body.data() + at, got, uio);
+        moved = true;
+        if (uio->uio_offset > vp->v_size) {
+            vp->v_size = uio->uio_offset;
+        }
+    }
+    return 0;
+}
+
 }
 
 namespace p9 {
@@ -614,4 +677,5 @@ struct vnops p9_vnops = {
     U(vnop_symlink_t),
     p9_create_open,
     nullptr, /* access */
+    p9_write_file,
 };

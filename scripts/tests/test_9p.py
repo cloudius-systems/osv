@@ -56,7 +56,7 @@ FS_DIOD_PASS = ['diod mount and unmount', 'diod mounts are distinct',
                 "diod forced unmount waits for the root's holders",
                 'diod refusals', 'diod read files',
                 'diod read across iounit chunks', 'diod hardlink identity',
-                '(w) write unsupported',
+                '(w) write through the open fid',
                 'diod readdir across Rreaddir replies', 'diod create',
                 'diod namespace changes', 'diod chmod', 'diod statfs',
                 'diod replacement while open']
@@ -719,9 +719,15 @@ def run_diod(args, ev, problems):
             d.wait()
     problems += ['diod: ' + p for p in verdict(console, DIOD_PASS)]
     problems += ['fs-diod: ' + p for p in verdict(fs_console, FS_DIOD_PASS)]
-    # tst-9p-tcp wrote it; the (w) group of tst-9p-fs must not change it.
+    # tst-9p-tcp wrote out; the (w) group of tst-9p-fs wrote wr.
     if open(os.path.join(a, 'out'), 'rb').read() != WRITTEN:
         problems.append('diod: host file a/out does not hold the Twrite bytes')
+    w = bytearray(i % 241 for i in range(200000))
+    w[1000:1002] = b'XY'
+    wr = os.path.join(a, 'wr')
+    if not os.path.exists(wr) or open(wr, 'rb').read() != bytes(w) + b'end\n':
+        problems.append('fs-diod: host file a/wr does not hold the bytes '
+                        'written')
     problems += ['fs-diod: ' + p for p in host_changes(a)]
     # The guest clunks every fid it creates; diod lists any it still holds.
     leaks = [l for l in open(os.path.join(ev, 'diod.log'))
@@ -749,8 +755,8 @@ def host_changes(a):
         return os.stat(j(n)).st_mode & 0o7777 if os.path.exists(j(n)) else None
     def data(n):
         return open(j(n), 'rb').read() if os.path.exists(j(n)) else None
-    if mode('kept') != 0o640 or data('kept') != b'':
-        bad.append('host: kept is not an empty 0640 file')
+    if mode('kept') != 0o640 or data('kept') != b'x':
+        bad.append('host: kept is not a 0640 file holding x')
     if mode('modef') != 0o600:
         bad.append('host: modef mode is %s, want 0600' % oct(mode('modef') or 0))
     if data('trunc') != b'':
@@ -991,7 +997,7 @@ def selftest():
     fs_peer_answer('rmdir', 76, un(0), fids, log)
     assert log
     with tempfile.TemporaryDirectory() as t:
-        for n, b in (('kept', b''), ('modef', b''), ('trunc', b''),
+        for n, b in (('kept', b'x'), ('modef', b''), ('trunc', b''),
                      ('victim', NEW_OBJ)):
             open(os.path.join(t, n), 'wb').write(b)
         os.chmod(os.path.join(t, 'kept'), 0o640)
