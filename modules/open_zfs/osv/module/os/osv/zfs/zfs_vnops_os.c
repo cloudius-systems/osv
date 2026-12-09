@@ -306,18 +306,19 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flag, cred_t *cr,
 	uint_t		mask = vap->va_mask;
 	dmu_tx_t	*tx;
 	int		error;
-	sa_bulk_attr_t	bulk[3];
+	sa_bulk_attr_t	bulk[5];
 	int		count = 0;
-	uint64_t	mode, ctime[2];
+	uint64_t	mode, mtime[2], ctime[2];
 	timestruc_t	now;
 
 	(void) flag; (void) cr; (void) mnt_ns;
 
+	/*
+	 * Only AT_MODE, AT_UID, AT_GID, AT_ATIME and AT_MTIME are handled;
+	 * others succeed silently.
+	 */
+	mask &= AT_MODE | AT_UID | AT_GID | AT_ATIME | AT_MTIME;
 	if (mask == 0)
-		return (0);
-
-	/* Only AT_MODE, AT_UID, AT_GID are handled; others succeed silently. */
-	if (!(mask & (AT_MODE | AT_UID | AT_GID)))
 		return (0);
 
 	if ((error = zfs_enter_verify_zp(zfsvfs, zp, FTAG)) != 0)
@@ -349,6 +350,16 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flag, cred_t *cr,
 		zp->z_gid = vap->va_gid;
 		SA_ADD_BULK_ATTR(bulk, count, SA_ZPL_GID(zfsvfs),
 		    NULL, &zp->z_gid, 8);
+	}
+	if (mask & AT_ATIME) {
+		ZFS_TIME_ENCODE(&vap->va_atime, zp->z_atime);
+		SA_ADD_BULK_ATTR(bulk, count, SA_ZPL_ATIME(zfsvfs),
+		    NULL, &zp->z_atime, sizeof (zp->z_atime));
+	}
+	if (mask & AT_MTIME) {
+		ZFS_TIME_ENCODE(&vap->va_mtime, mtime);
+		SA_ADD_BULK_ATTR(bulk, count, SA_ZPL_MTIME(zfsvfs),
+		    NULL, mtime, sizeof (mtime));
 	}
 
 	if (count > 0)
@@ -1300,7 +1311,7 @@ zfs_vop_getattr(struct vnode *vp, struct vattr *vap)
 }
 
 /*
- * zfs_vop_setattr - set vnode attributes (chmod, chown).
+ * zfs_vop_setattr - set vnode attributes (chmod, chown, utimensat).
  */
 static int
 zfs_vop_setattr(struct vnode *vp, struct vattr *vap)
@@ -1324,6 +1335,14 @@ zfs_vop_setattr(struct vnode *vp, struct vattr *vap)
 	if (vap->va_mask & AT_GID) {
 		zva.va_gid = vap->va_gid;
 		zva.va_mask |= AT_GID;
+	}
+	if (vap->va_mask & AT_ATIME) {
+		zva.va_atime = vap->va_atime;
+		zva.va_mask |= AT_ATIME;
+	}
+	if (vap->va_mask & AT_MTIME) {
+		zva.va_mtime = vap->va_mtime;
+		zva.va_mask |= AT_MTIME;
 	}
 	if (zva.va_mask == 0)
 		return (0);
