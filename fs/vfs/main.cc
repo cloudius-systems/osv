@@ -1727,6 +1727,19 @@ char *getcwd(char *path, size_t size)
     int len = strlen(t->t_cwd) + 1;
     int error;
 
+    // As on Linux, a working directory that rmdir() or rename() removed
+    // has no path.
+    if (t->t_cwdfp && t->t_cwdfp->f_dentry) {
+        struct vnode *vp = t->t_cwdfp->f_dentry->d_vnode;
+        vn_lock(vp);
+        bool removed = vp->v_flags & VDEAD;
+        vn_unlock(vp);
+        if (removed) {
+            error = ENOENT;
+            goto out_errno;
+        }
+    }
+
     if (!path) {
         if (!size)
             size = len;
