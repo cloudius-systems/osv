@@ -43,6 +43,9 @@ fork() to those who require it.
   the child thread that program's driver; a successful `execve()` never returns,
   as on Linux. The thread returns to the main address space and the child's
   address space is freed. The parent is a separate thread and is unaffected.
+  The exec'd program keeps the child's view of the file descriptors: closing
+  one it inherited, or one it never had, leaves the parent's open, and the
+  descriptors it opens are closed when the parent reaps it.
 
 - **`waitpid()` / `wait4()` / `wait()`.** The parent reaps a child's exit status
   (Linux-encoded, use `WIFEXITED`/`WEXITSTATUS`). `WNOHANG` is supported.

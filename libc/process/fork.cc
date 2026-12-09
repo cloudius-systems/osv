@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <atomic>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -79,23 +80,43 @@ condvar g_cv;
 // child pid -> state
 std::unordered_map<pid_t, std::shared_ptr<child_state>> g_children;
 
+// ---- fork processes -------------------------------------------------------
+//
+// A fork process is a fork child and, after execve(), the program it runs.
+// The fd view below is keyed by it.  A fork child runs in its own address
+// space, and g_as_process maps that address space to its process.  execve()
+// moves the thread to the kernel address space and releases the child's, so
+// from then on the exec'd program's threads name the process themselves
+// (sched::thread::fork_process()).
+//
+// A process is referenced by fork()'s bookkeeping until the reap, by its
+// g_as_process entry until the address space is retired, and by each thread
+// of the program it exec'd.  The last reference releases whatever fds are
+// still recorded for it (a thread that outlived the reap may have opened
+// some) and frees it.  Kept on the identity kernel heap.
+struct process {
+    std::atomic<unsigned> refs{2};   // fork()'s bookkeeping and g_as_process
+};
+// child address space -> its process; under g_fd_lock.
+std::unordered_map<mmu::address_space *, process *> g_as_process;
+
 // ---- fork fd-inheritance -------------------------------------------------
 //
 // OSv has ONE GLOBAL fd table (fs/vfs/kern_descrip.cc gfdt[]) shared by a fork
 // parent and child.  A POSIX child gets its own fd table; here we approximate
 // that by giving the child its OWN reference (fhold) on every open file it
 // inherited at fork time, and tracking WHICH fds it inherited (keyed by the
-// child's address_space, which uniquely identifies a fork child).  The child's
+// child's fork process, which an exec'd program keeps).  The child's
 // close() of an inherited fd then drops only the child's reference and leaves
 // the shared gfdt slot intact for the parent; fds the child opens itself after
 // fork are NOT in this set and close normally.  On child teardown any still-
 // held inherited references are dropped.  All of this lives on the identity
 // kernel heap (kernel-global bookkeeping shared across parent/child/reaper).
 mutex g_fd_lock;
-// child address_space -> { inherited fd -> file* we hold a ref on }
-std::unordered_map<mmu::address_space *,
+// child process -> { inherited fd -> file* we hold a ref on }
+std::unordered_map<process *,
                    std::unordered_map<int, struct file *>> g_inherited_fds;
-// child address_space -> set of fds this child allocated ITSELF after fork.
+// child process -> set of fds this child allocated ITSELF after fork.
 // OSv has one shared global fd table, so a child fdclose() must be able to tell
 // "an fd I opened after fork" (close it normally, null the slot) from "a fd the
 // parent owns that I merely have a numeric handle to" (must NOT null the shared
@@ -115,7 +136,7 @@ std::unordered_map<int, struct file *> g_owner_released_fds;
 // Value is the file* the child installed at that fd, so reap closes the slot
 // ONLY if it still holds that exact file -- never a file a parent/sibling dup2'd
 // onto the same number after the child exited (identity-keyed, not number-keyed).
-std::unordered_map<mmu::address_space *, std::unordered_map<int, struct file *>> g_child_opened_fds;
+std::unordered_map<process *, std::unordered_map<int, struct file *>> g_child_opened_fds;
 
 pid_t current_pid()
 {
@@ -134,6 +155,31 @@ mmu::address_space *current_child_as()
     return as;
 }
 
+// Whether the current thread may belong to a fork process: it runs in a child
+// address space, or it is a thread of an exec'd program.  Needs no lock, so
+// the top-level application's fd calls skip the fork bookkeeping.
+bool in_fork_process()
+{
+    auto *t = sched::thread::current();
+    return t && (current_child_as() || t->fork_process());
+}
+
+// The fork process the current thread belongs to, or nullptr for the
+// top-level application and the kernel.  Called with g_fd_lock held.
+process *current_process()
+{
+    auto *t = sched::thread::current();
+    if (!t) {
+        return nullptr;
+    }
+    auto *as = current_child_as();
+    if (!as) {
+        return static_cast<process *>(t->fork_process());
+    }
+    auto it = g_as_process.find(as);
+    return it != g_as_process.end() ? it->second : nullptr;
+}
+
 } // anonymous namespace
 
 // Snapshot callback: record the inherited fd and the ref taken on its file.
@@ -144,8 +190,8 @@ static void inherit_one_fd(void *ctx, int fd, struct file *fp)
 }
 
 // Take the child's own reference on every fd currently open in the (shared)
-// global fd table.  Called from fork() with @child_as, on the identity heap.
-static void inherit_open_fds(mmu::address_space *child_as)
+// global fd table.  Called from fork() with @child, on the identity heap.
+static void inherit_open_fds(osv::fork::process *child)
 {
     fork_arena::kernel_heap_scope kh;
     std::unordered_map<int, struct file *> held;
@@ -160,8 +206,8 @@ static void inherit_open_fds(mmu::address_space *child_as)
         // it did, every child forked while any such slot is alive would keep
         // that slot alive, and with overlapping children the slots would never
         // be freed.
-        mmu::address_space *parent_as = current_child_as();
-        auto pit = parent_as ? g_inherited_fds.find(parent_as) : g_inherited_fds.end();
+        auto *parent = current_process();
+        auto pit = parent ? g_inherited_fds.find(parent) : g_inherited_fds.end();
         for (auto it = held.begin(); it != held.end();) {
             auto orel = g_owner_released_fds.find(it->first);
             bool parent_holds = false;
@@ -177,27 +223,27 @@ static void inherit_open_fds(mmu::address_space *child_as)
                 ++it;
             }
         }
-        g_inherited_fds[child_as] = std::move(held);
+        g_inherited_fds[child] = std::move(held);
     }
     for (auto *fp : not_ours) {
         fdrop(fp);
     }
 }
 
-// Drop every remaining inherited reference held by @child_as.  Called on child
-// teardown (from the reaper) and after execve() replaces the child image.
-static void release_inherited_fds(mmu::address_space *child_as)
+// Drop every remaining inherited reference held by @child, and close the fds
+// it opened.  Called at the reap, and when the last reference to @child goes.
+static void release_inherited_fds(osv::fork::process *child)
 {
     std::unordered_map<int, struct file *> held;
     std::unordered_map<int, struct file *> to_clear;
     std::unordered_map<int, struct file *> opened;   // fd -> file* this child opened after fork
     {
         SCOPE_LOCK(g_fd_lock);
-        auto it = g_inherited_fds.find(child_as);
+        auto it = g_inherited_fds.find(child);
         if (it == g_inherited_fds.end()) {
             // Even with no inherited fds, a child may have opened its own fds
             // after fork; still reclaim those below.
-            auto oit = g_child_opened_fds.find(child_as);
+            auto oit = g_child_opened_fds.find(child);
             if (oit != g_child_opened_fds.end()) {
                 opened = std::move(oit->second);
                 g_child_opened_fds.erase(oit);
@@ -209,7 +255,7 @@ static void release_inherited_fds(mmu::address_space *child_as)
         } else {
             held = std::move(it->second);
             g_inherited_fds.erase(it);
-            auto oit = g_child_opened_fds.find(child_as);
+            auto oit = g_child_opened_fds.find(child);
             if (oit != g_child_opened_fds.end()) {
                 opened = std::move(oit->second);
                 g_child_opened_fds.erase(oit);
@@ -274,19 +320,22 @@ static void release_inherited_fds(mmu::address_space *child_as)
 // handle to one of the parent's fds.
 extern "C" void fork_child_opened_fd(int fd, struct file *fp)
 {
-    mmu::address_space *child_as = current_child_as();
-    if (!child_as) {
+    if (!in_fork_process()) {
         return;
     }
     fork_arena::kernel_heap_scope kh;
     SCOPE_LOCK(g_fd_lock);
+    auto *child = current_process();
+    if (!child) {
+        return;
+    }
     // Record the file* the caller just installed at this fd (passed in, not
     // looked up -- looking it up under gfdt_lock here would nest gfdt_lock
     // inside g_fd_lock and invert the order fork_owner_close_inherited_fd uses,
     // a deadlock).  The reaper later closes the slot only if it STILL holds
     // this exact file, so a dup2 onto the same number after the child exits is
     // never torn out.
-    g_child_opened_fds[child_as][fd] = fp;
+    g_child_opened_fds[child][fd] = fp;
 }
 
 // Called by fdclose() (fs/vfs/kern_descrip.cc) for a fork child closing an fd
@@ -297,12 +346,15 @@ extern "C" void fork_child_opened_fd(int fd, struct file *fp)
 // harmless no-op instead of tearing the parent's fd out of gfdt[].
 extern "C" bool fork_child_owns_fd(int fd)
 {
-    mmu::address_space *child_as = current_child_as();
-    if (!child_as) {
+    if (!in_fork_process()) {
         return true;   // not a child: normal close
     }
     SCOPE_LOCK(g_fd_lock);
-    auto it = g_child_opened_fds.find(child_as);
+    auto *child = current_process();
+    if (!child) {
+        return true;
+    }
+    auto it = g_child_opened_fds.find(child);
     if (it == g_child_opened_fds.end()) {
         return false;
     }
@@ -316,15 +368,15 @@ extern "C" bool fork_child_owns_fd(int fd)
 
 extern "C" bool fork_child_close_inherited_fd(int fd)
 {
-    mmu::address_space *child_as = current_child_as();
-    if (!child_as) {
+    if (!in_fork_process()) {
         return false;   // kernel / top-level app: normal close
     }
     struct file *fp = nullptr;
     bool clear_slot = false;
     {
         SCOPE_LOCK(g_fd_lock);
-        auto it = g_inherited_fds.find(child_as);
+        auto *child = current_process();
+        auto it = child ? g_inherited_fds.find(child) : g_inherited_fds.end();
         if (it == g_inherited_fds.end()) {
             return false;
         }
@@ -347,7 +399,7 @@ extern "C" bool fork_child_close_inherited_fd(int fd)
         if (owner_released) {
             clear_slot = true;
             for (auto &kv : g_inherited_fds) {
-                if (kv.first == child_as) {
+                if (kv.first == child) {
                     continue;
                 }
                 auto o = kv.second.find(fd);
@@ -403,6 +455,53 @@ extern "C" bool fork_owner_close_inherited_fd(int fd, struct file *fp)
         }
     }
     return false;
+}
+
+// The process a thread of an exec'd program belongs to (see struct process).
+extern "C" void fork_process_get(void *p)
+{
+    if (p) {
+        static_cast<process *>(p)->refs.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+extern "C" void fork_process_put(void *p)
+{
+    auto *proc = static_cast<process *>(p);
+    if (!proc || proc->refs.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+        return;
+    }
+    // The reap released the view; these are the fds a thread that outlived
+    // the reap opened.
+    release_inherited_fds(proc);
+    fork_arena::kernel_heap_scope kh;
+    delete proc;
+}
+
+void *hold_current_process()
+{
+    if (!in_fork_process()) {
+        return nullptr;
+    }
+    SCOPE_LOCK(g_fd_lock);
+    auto *proc = current_process();
+    fork_process_get(proc);
+    return proc;
+}
+
+// Retiring @as ends its g_as_process entry: no thread runs in it any more.
+static void forget_as_process(mmu::address_space *as)
+{
+    process *proc = nullptr;
+    WITH_LOCK(g_fd_lock) {
+        auto it = g_as_process.find(as);
+        if (it != g_as_process.end()) {
+            proc = it->second;
+            fork_arena::kernel_heap_scope kh;
+            g_as_process.erase(it);
+        }
+    }
+    fork_process_put(proc);
 }
 
 void register_child(pid_t child_pid, pid_t parent_pid)
@@ -518,6 +617,7 @@ pid_t wait_child(pid_t pid, int *status, int options)
 // once it has left the child's stack.
 extern "C" void fork_retire_address_space(mmu::address_space *as)
 {
+    forget_as_process(as);
     // The objects this process loaded or holds go with it: any it alone
     // held are unloaded now, without reading their memory (remove_object).
     elf::program::release_as_objects(as);
@@ -578,11 +678,19 @@ pid_t fork(void)
     // The child maps every object we hold, so it holds them too.
     elf::program::inherit_as_objects(sched::thread::current()->address_space(), child_as);
 
+    // The child's process, named by its address space until it execs.
+    fork::process *proc;
+    {
+        fork_arena::kernel_heap_scope kh;
+        proc = new fork::process();
+        SCOPE_LOCK(fork::g_fd_lock);
+        fork::g_as_process[child_as] = proc;
+    }
     // Give the child its OWN reference on every fd it inherited from us (the
     // parent).  OSv shares one global fd table, so without this the child's
     // close() (e.g. PostgreSQL's ClosePostmasterPorts) would tear down a
-    // socket/file the parent still holds.  Keyed by the child address space.
-    fork::inherit_open_fds(child_as);
+    // socket/file the parent still holds.  Keyed by the child's process.
+    fork::inherit_open_fds(proc);
 
     // Register the child BEFORE starting it so a fast child->exit cannot race
     // ahead of the parent's bookkeeping.
@@ -603,24 +711,26 @@ pid_t fork(void)
     // thread releases it; without it the app runtime never drops to zero,
     // ~application_runtime never fires, application::join() blocks forever on
     // _terminated, and OSv hangs at shutdown instead of powering off.
-    child->set_cleanup([cpid, stack_to_free, child, child_as] {
+    child->set_cleanup([cpid, stack_to_free, child, child_as, proc] {
         // dispose() below destroys this closure; keep what follows it local.
         pid_t pid = cpid;
         mmu::address_space *as = child_as;
+        fork::process *p = proc;
         if (stack_to_free) {
             free(stack_to_free);
         }
         // Drop any inherited-fd references the child still held (its close()s
         // dropped the ones it explicitly closed; this releases the rest, so
         // the parent's fd refcounts return to just the parent's own).
-        fork::release_inherited_fds(child_as);
+        fork::release_inherited_fds(proc);
         // Disposing the thread drops its use of the child address space; if
         // it was the last (the child did not exec), the address space is
         // retired here.
         sched::thread::dispose(child);
-        // The fork bookkeeping's reference: the fd map is done with the
-        // pointer, so a later address space may reuse it.
+        // The fork bookkeeping's references: a later address space may reuse
+        // the pointer.
         mmu::as_put(as);
+        fork::fork_process_put(p);
         fork::child_exited(pid, 0);
     });
 

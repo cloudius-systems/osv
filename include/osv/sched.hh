@@ -925,6 +925,9 @@ private:
     // thread is moved into its private child address space.
     mmu::address_space *_current_as;
     stack_info _fork_stack;   // see get_running_stack_info()
+    // The fork process a thread of an exec'd program belongs to (see
+    // fork_process()), with a reference held; nullptr for every other thread.
+    void *_fork_process = nullptr;
 #endif
 public:
     void destroy();
@@ -933,6 +936,15 @@ public:
     // Move this thread to @as.  A thread holds a use of the address space it
     // is in (mmu::as_hold), so the old one may be retired here.
     void set_address_space(mmu::address_space *as);
+    // A fork child that execs moves to the kernel address space, so its
+    // address space no longer names its process.  execve() records the
+    // process here instead (libc/process/fork.cc), and an application thread
+    // started by this thread inherits it, so the exec'd program keeps the
+    // fork child's view of the fd table.  The setter takes the reference the
+    // caller passes; the thread drops it when it is destroyed or moved to
+    // another address space.
+    void *fork_process() const { return _fork_process; }
+    void set_fork_process(void *p) { _fork_process = p; }
 #endif
 #ifdef __x86_64__
     unsigned long get_app_tcb() { return _tcb->app_tcb; }

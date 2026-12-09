@@ -355,6 +355,7 @@ tests += tst-fork-ramfs.so
 tests += tst-fork-atfork.so
 tests += tst-execve.so
 tests += payload-exit7.so
+tests += tst-fork-exec-closefds.so
 tests += tst-fork-cow.so
 tests += tst-fork-deep.so
 tests += tst-fork-file-mmap.so

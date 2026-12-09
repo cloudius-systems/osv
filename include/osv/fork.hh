@@ -31,6 +31,12 @@
 namespace osv {
 namespace fork {
 
+// The fork process the current thread belongs to, with a reference held, or
+// nullptr for the top-level application and the kernel.  execve() in a fork
+// child passes it to sched::thread::set_fork_process(), so the exec'd program
+// keeps the child's view of the file descriptors.
+void *hold_current_process();
+
 // Register a fork() child of @parent_pid with child pid @child_pid.  Called in
 // the PARENT before the child thread is started, so the entry is present in the
 // registry by the time the parent (or the child's exit path) looks it up; this
