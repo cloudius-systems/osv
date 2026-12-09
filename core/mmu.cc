@@ -1564,7 +1564,10 @@ void* mremap(void* old_addr, size_t old_size, size_t new_size, unsigned flags)
 
     // Move: allocate a fresh region of the new size, migrate the contents,
     // then unmap the old one.  Both mappings coexist briefly during the copy.
-    unsigned f = src.flags & ~mmap_populate;
+    // The new region goes wherever there is room, however the source was
+    // placed: with mmap_fixed, map_anon(nullptr)/map_file(nullptr) would map
+    // it at address 0.
+    unsigned f = src.flags & ~(mmap_populate | mmap_fixed);
     if (src.is_file) {
         // A writable MAP_PRIVATE file mapping may hold COW-dirtied pages whose
         // modifications live only in this mapping's private copies.  Re-deriving
