@@ -22,7 +22,17 @@
 //
 // The exec'd program's pipe is left open when it exits: it is released when
 // the parent reaps it, so the parent sees no more open descriptors than
-// before.  Requires CONF_fork; without it the test skips.
+// before.
+//
+// A fork process that opens a pipe, forks, and closes one end hands that end
+// to its child, as a shell does for a pipeline: the child must still be able
+// to use it.  The exec'd program does this, and so does a plain fork child
+// of the parent.  For the plain child the parent also forks two siblings,
+// which are no part of that hand-over: once the fork child has closed an end
+// that no child of its own holds, and once the last of its children has
+// gone, the slot must be free, though a sibling is still alive.
+//
+// Requires CONF_fork; without it the test skips.
 
 #include <errno.h>
 #include <fcntl.h>
@@ -73,8 +83,116 @@ static int open_fds()
     return n;
 }
 
+static char get(int fd)
+{
+    char c = 0;
+    return read(fd, &c, 1) == 1 ? c : 0;
+}
+
+static void put(int fd, char c)
+{
+    (void)write(fd, &c, 1);
+}
+
+// Open a pipe, fork a child that keeps its write end, close the write end,
+// and read what the child writes through it.  With @r and @g (a pipe to the
+// parent and one from it), stop at each step for the parent's checks: the
+// pipe's two descriptor numbers go to the parent first.  Returns 0, or what
+// failed: 11 the setup, 12 the child's write, 13 the read.
+static int handover(int r, int g)
+{
+    int q[2], s[2], k[2];
+    if (pipe(q) != 0 || pipe(s) != 0 || pipe(k) != 0) {
+        return 11;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(q[0]);
+        get(s[0]);
+        put(k[1], write(q[1], "z", 1) == 1 ? 'y' : 'n');
+        get(s[0]);
+        _exit(0);
+    }
+    if (pid < 0) {
+        return 11;
+    }
+    if (r >= 0) {
+        int n[2] = { q[0], q[1] };
+        (void)write(r, n, sizeof(n));
+        get(g);
+    }
+    close(q[1]);
+    put(s[1], 'w');
+    int ret = 0;
+    if (get(k[0]) != 'y') {
+        ret = 12;
+    } else if (get(q[0]) != 'z') {
+        ret = 13;
+    }
+    close(q[0]);
+    if (r >= 0) {
+        put(r, 'c');
+        get(g);
+    }
+    put(s[1], 'x');
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (r >= 0) {
+        put(r, 'e');
+        get(g);
+    }
+    return ret;
+}
+
+// A child of the parent that waits until the parent writes to @h.
+static pid_t sibling(int h)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        get(h);
+        _exit(0);
+    }
+    return pid;
+}
+
+// The parent's side of handover() in a fork child.
+static void plain_child()
+{
+    int r[2], g[2], h[2];
+    check(pipe(r) == 0 && pipe(g) == 0 && pipe(h) == 0, "the parent opens three pipes");
+    pid_t pid = fork();
+    if (pid == 0) {
+        _exit(handover(r[1], g[0]));
+    }
+    int n[2] = { -1, -1 };
+    bool ok = read(r[0], n, sizeof(n)) == sizeof(n);
+    pid_t s1 = sibling(h[0]);
+    put(g[1], 'g');
+    ok = get(r[0]) == 'c' && ok;
+    check(ok && fcntl(n[0], F_GETFD) == -1,
+          "a fork child's close frees a slot its sibling holds but its children do not");
+    put(h[1], 'q');
+    int status = 0;
+    waitpid(s1, &status, 0);
+    pid_t s2 = sibling(h[0]);
+    put(g[1], 'g');
+    ok = get(r[0]) == 'e' && ok;
+    check(ok && fcntl(n[1], F_GETFD) == -1,
+          "the slot a fork child handed to its child is free once that child is gone");
+    put(h[1], 'q');
+    waitpid(s2, &status, 0);
+    put(g[1], 'g');
+    check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "a fork child's child uses the pipe end the fork child closed");
+    printf("the fork child exited with %d\n", WEXITSTATUS(status));
+    int fds[] = { r[0], r[1], g[0], g[1], h[0], h[1] };
+    for (int fd : fds) {
+        close(fd);
+    }
+}
+
 // The exec'd program.  Its exit status says what failed: 1 its pipe, 2 its
-// own fork child, 3 its pipe after the closes.
+// own fork child, 3 its pipe after the closes, 11 to 13 its handover().
 static int closer()
 {
     int p[2];
@@ -90,6 +208,10 @@ static int closer()
     if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
             WEXITSTATUS(status) != 0) {
         return 2;
+    }
+    int ret = handover(-1, -1);
+    if (ret) {
+        return ret;
     }
     close_all(p[0], p[1]);
     return pipe_works(p) ? 0 : 3;
@@ -147,7 +269,7 @@ int main(int argc, char **argv)
           "the parent reaps the exec'd program");
     printf("the exec'd program exited with %d\n", WEXITSTATUS(status));
     check(WEXITSTATUS(status) == 0,
-          "the exec'd program and its own fork child keep their own descriptors");
+          "the exec'd program and its own fork children keep their own descriptors");
 
     check(fcntl(lfd, F_GETFD) != -1 && fcntl(p[0], F_GETFD) != -1 &&
           fcntl(p[1], F_GETFD) != -1, "the parent's descriptors are still open");
@@ -164,6 +286,7 @@ int main(int argc, char **argv)
     close(lfd);
     close(p[0]);
     close(p[1]);
+    plain_child();
     printf("SUMMARY: %d tests, %d failures\n", tests, fails);
     return fails ? 1 : 0;
 }
