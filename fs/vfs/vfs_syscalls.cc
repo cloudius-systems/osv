@@ -288,6 +288,11 @@ sys_open(char *path, int flags, mode_t mode, struct file **fpp)
 
 		vp = dp->d_vnode;
 		flags &= ~O_CREAT;
+		/* As on Linux, O_CREAT never opens a directory. */
+		if (vp->v_type == VDIR) {
+			error = EISDIR;
+			goto out_drele;
+		}
 	} else {
 		/* Open */
 		if (flags & O_NOFOLLOW) {

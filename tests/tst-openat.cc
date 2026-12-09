@@ -82,6 +82,15 @@ int main()
     report(fd1 >= 0, "openat");
     close(fd1);
 
+    /* test 6: O_CREAT of an existing directory fails with EISDIR, for
+     * reading as for writing; with O_EXCL it fails with EEXIST */
+    fd1 = open("/tmp/A", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    report(fd1 == -1 && errno == EISDIR, "open(dir, O_WRONLY|O_CREAT|O_TRUNC) EISDIR");
+    fd1 = openat(AT_FDCWD, "A", O_RDONLY | O_CREAT, 0666);
+    report(fd1 == -1 && errno == EISDIR, "openat(dir, O_RDONLY|O_CREAT) EISDIR");
+    fd1 = open("/tmp/A", O_RDWR | O_CREAT | O_EXCL, 0666);
+    report(fd1 == -1 && errno == EEXIST, "open(dir, O_RDWR|O_CREAT|O_EXCL) EEXIST");
+
     remove("/tmp/A/1");
     remove("/tmp/A");
     return 0;
