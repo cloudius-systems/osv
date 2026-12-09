@@ -119,6 +119,63 @@ static void test_file_move()
     unlink(path);
 }
 
+// Reserve two adjacent pages, then map each again with MAP_FIXED, so the
+// first cannot grow in place.  Returns the first; the second is the guard.
+static char *map_fixed_pair(int fd)
+{
+    char *probe = static_cast<char *>(mmap(nullptr, 2 * page, PROT_READ,
+                                           MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    assert(probe != MAP_FAILED);
+    void *a = fd < 0 ?
+        mmap(probe, page, PROT_READ | PROT_WRITE,
+             MAP_ANONYMOUS | MAP_PRIVATE | MAP_FIXED, -1, 0) :
+        mmap(probe, page, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, 0);
+    assert(a == probe);
+    void *guard = mmap(probe + page, page, PROT_READ | PROT_WRITE,
+                       MAP_ANONYMOUS | MAP_PRIVATE | MAP_FIXED, -1, 0);
+    assert(guard == probe + page);
+    strcpy(probe + page, "guard");
+    return probe;
+}
+
+// A mapping made with MAP_FIXED that has to move goes to a free address,
+// as any other: how it was placed plays no part in where it moves.
+static void test_move_fixed_anon()
+{
+    char *a = map_fixed_pair(-1);
+    fill(a, page);
+    void *q = mremap(a, page, 16 * page, MREMAP_MAYMOVE);
+    assert(q != MAP_FAILED);
+    assert(q != nullptr && q != a);
+    assert(check(q, page));
+    fill(q, 16 * page);
+    assert(strcmp(a + page, "guard") == 0);  // the guard page is untouched
+    assert(munmap(q, 16 * page) == 0);
+    assert(munmap(a + page, page) == 0);
+}
+
+static void test_move_fixed_file()
+{
+    char path[] = "/tmp/tst-mremap-fixed-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    unsigned char *buf = static_cast<unsigned char *>(malloc(2 * page));
+    fill(buf, 2 * page);
+    assert(write(fd, buf, 2 * page) == (ssize_t)(2 * page));
+
+    char *a = map_fixed_pair(fd);
+    void *q = mremap(a, page, 2 * page, MREMAP_MAYMOVE);
+    assert(q != MAP_FAILED);
+    assert(q != nullptr && q != a);
+    assert(check(q, 2 * page));              // both pages come from the file
+    assert(strcmp(a + page, "guard") == 0);
+    assert(munmap(q, 2 * page) == 0);
+    assert(munmap(a + page, page) == 0);
+    free(buf);
+    close(fd);
+    unlink(path);
+}
+
 // Error paths.
 static void test_errors()
 {
@@ -152,6 +209,8 @@ int main()
     test_shrink_anon();
     test_grow_no_maymove_blocked();
     test_file_move();
+    test_move_fixed_anon();
+    test_move_fixed_file();
     test_errors();
 
     std::cerr << "mremap tests PASSED\n";
