@@ -16,7 +16,6 @@
 #include "exceptions.hh"
 
 #define ACCESS_FLAG_FAULT_LEVEL_3(esr)            ((esr & 0b0111111) == 0x0b) // 0xb = 0b1011 indicates level 3
-#define ACCESS_FLAG_FAULT_LEVEL_3_WHEN_WRITE(esr) ((esr & 0b1111111) == 0x4b)
 
 TRACEPOINT(trace_mmu_vm_access_flag_fault, "addr=%p", void *);
 
@@ -60,7 +59,7 @@ static void handle_access_flag_fault(exception_frame *ef, u64 addr) {
     auto leaf_pte = l0_ptep.read();
 
     leaf_pte.set_accessed(true);
-    if (ACCESS_FLAG_FAULT_LEVEL_3_WHEN_WRITE(ef->esr)) {
+    if (mmu::is_page_fault_write(ef->esr)) {
         leaf_pte.set_dirty(true);
     }
 
@@ -152,7 +151,16 @@ bool is_page_fault_insn(unsigned int esr) {
 
 bool is_page_fault_write(unsigned int esr) {
     unsigned int ec = esr >> 26;
-    return (ec == 0x24 || ec == 0x25) && (esr & 0x40);
+    if ((ec != 0x24 && ec != 0x25) || !(esr & 0x40)) {
+        return false;
+    }
+    // A data abort from a cache maintenance instruction (CM, bit 8) always
+    // reports WnR (bit 6), though only DC IVAC needs write permission.  So
+    // its translation or access flag fault is a read; an instruction that
+    // needs write permission then takes a permission fault, a write.
+    bool cache_maintenance = esr & 0x100;
+    bool permission_fault = (esr & 0x3c) == 0x0c;
+    return !cache_maintenance || permission_fault;
 }
 
 bool is_page_fault_write_exclusive(unsigned int esr) {
