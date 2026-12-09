@@ -96,7 +96,12 @@ std::unordered_map<pid_t, std::shared_ptr<child_state>> g_children;
 // some) and frees it.  Kept on the identity kernel heap.
 struct process {
     std::atomic<unsigned> refs{2};   // fork()'s bookkeeping and g_as_process
+    process *parent = nullptr;       // the forking process, referenced; nullptr: top level
+    bool forked = false;             // under g_fd_lock: this process has forked
 };
+// How many live processes have forked.  While none has, a fork process's
+// close() skips the hand-over below without taking g_fd_lock.
+std::atomic<unsigned> g_forked_processes{0};
 // child address space -> its process; under g_fd_lock.
 std::unordered_map<mmu::address_space *, process *> g_as_process;
 
@@ -178,6 +183,17 @@ process *current_process()
     }
     auto it = g_as_process.find(as);
     return it != g_as_process.end() ? it->second : nullptr;
+}
+
+// Whether @p was forked, directly or not, by @ancestor.
+bool descends_from(const process *p, const process *ancestor)
+{
+    for (p = p->parent; p; p = p->parent) {
+        if (p == ancestor) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // anonymous namespace
@@ -435,14 +451,24 @@ extern "C" bool fork_child_close_inherited_fd(int fd)
 // + fdrop) when no live child inherits @fd.
 extern "C" bool fork_owner_close_inherited_fd(int fd, struct file *fp)
 {
-    // Only the top-level owner (not a fork child) hands its slot to a child
-    // this way; a child closing its own inherited fd goes through
+    // The top-level owner hands its slot to any child that inherited it.  A
+    // fork process closing an fd it opened hands it only to the processes it
+    // forked: every other view that holds it took it from a global snapshot
+    // and does not own it.  A child closing its own inherited fd goes through
     // fork_child_close_inherited_fd above.
-    if (current_child_as()) {
+    bool fork_owner = in_fork_process();
+    if (fork_owner && g_forked_processes.load(std::memory_order_relaxed) == 0) {
         return false;
     }
     SCOPE_LOCK(g_fd_lock);
+    process *owner = fork_owner ? current_process() : nullptr;
+    if (owner && !owner->forked) {
+        return false;
+    }
     for (auto &kv : g_inherited_fds) {
+        if (owner && !descends_from(kv.first, owner)) {
+            continue;
+        }
         auto fit = kv.second.find(fd);
         if (fit != kv.second.end() && fit->second == fp) {
             // A live child inherits this exact fd->file: keep the shared slot
@@ -468,14 +494,20 @@ extern "C" void fork_process_get(void *p)
 extern "C" void fork_process_put(void *p)
 {
     auto *proc = static_cast<process *>(p);
-    if (!proc || proc->refs.fetch_sub(1, std::memory_order_acq_rel) != 1) {
-        return;
+    while (proc && proc->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        // The reap released the view; these are the fds a thread that
+        // outlived the reap opened.
+        release_inherited_fds(proc);
+        auto *parent = proc->parent;
+        if (proc->forked) {
+            g_forked_processes.fetch_sub(1, std::memory_order_relaxed);
+        }
+        {
+            fork_arena::kernel_heap_scope kh;
+            delete proc;
+        }
+        proc = parent;
     }
-    // The reap released the view; these are the fds a thread that outlived
-    // the reap opened.
-    release_inherited_fds(proc);
-    fork_arena::kernel_heap_scope kh;
-    delete proc;
 }
 
 void *hold_current_process()
@@ -685,6 +717,14 @@ pid_t fork(void)
         proc = new fork::process();
         SCOPE_LOCK(fork::g_fd_lock);
         fork::g_as_process[child_as] = proc;
+        proc->parent = fork::current_process();
+        if (proc->parent) {
+            if (!proc->parent->forked) {
+                proc->parent->forked = true;
+                fork::g_forked_processes.fetch_add(1, std::memory_order_relaxed);
+            }
+            fork::fork_process_get(proc->parent);
+        }
     }
     // Give the child its OWN reference on every fd it inherited from us (the
     // parent).  OSv shares one global fd table, so without this the child's
