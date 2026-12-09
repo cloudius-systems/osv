@@ -32,6 +32,8 @@ usage() {
 	  fs_size_mb=N                   Specify the size of the image in MiB
 	  app_local_exec_tls_size=N      Specify the size of app local TLS in bytes; the default is 64
 	  usrskel=<*.skel>               Specify the base manifest for the image
+	  conf_<option>=1|0              Turn a kernel configuration option (conf/kconfig) on or off;
+	                                 it is kept in the build directory's .config, as with make menuconfig
 	  <module_makefile_arg>=<value>  Pass value of module_makefile_arg to an app/module makefile
 	                                 (can be used to customize specific app/module build process)
 	  -j<N>                          Set number of parallel jobs for make

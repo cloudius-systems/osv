@@ -41,8 +41,24 @@ override_dot_file: $(out)/kbuild/kconfig/conf $(out)/kbuild/kconfig/mconf
 	$(call quiet, rsync --checksum $(conf_dot_file) $(out)/.config, RSYNC $(conf_dot_file) TO $(out)/.config)
 endif
 
+# Kernel configuration options given on the command line, such as
+# "scripts/build conf_hide_symbols=1", are set in .config: the main makefile
+# takes their values from the command line, so the configuration must agree.
+# Each assignment is quoted for the shell, as values may contain spaces or
+# shell syntax (e.g. conf_compiler_cflags).
+conf_overrides = $(foreach v,$(filter conf_%,$(.VARIABLES)),$(if $(filter command line,$(origin $v)),'$(subst ','\'',$v=$($v))'))
+apply_conf_overrides = $(if $(conf_overrides), $(call quiet, mode=$(mode) arch=$(arch) \
+	scripts/apply-conf-overrides $(out)/.config $(conf_overrides), CONF_OVERRIDES $(out)/.config))
+
+.PHONY: apply_overrides
+# If .config is out of date, its own rule below regenerates it and then sets
+# the options. Setting them here first would make .config newer than the files
+# it is generated from, so make would not regenerate it.
+apply_overrides: $(out)/kbuild/kconfig/conf
+	$(if $(shell find $(CONF_FILES) $(out)/kbuild/kconfig/conf -newer $(out)/.config 2>/dev/null),,$(apply_conf_overrides))
+
 .PHONY: config
-config: override_dot_file $(out)/gen/config/kernel_conf.mk $(out)/default_version_script
+config: override_dot_file apply_overrides $(out)/gen/config/kernel_conf.mk $(out)/default_version_script
 
 $(out)/default_version_script: exported_symbols/*.symbols exported_symbols/$(arch)/*.symbols
 	$(call quiet, scripts/generate_version_script.sh $(out)/default_version_script && cp $(out)/default_version_script $(out)/version_script, GEN default_version_script)
@@ -57,6 +73,7 @@ CONF_FILES := conf/base.mk conf/$(mode).mk conf/$(arch).mk conf/profiles/$(arch)
 #Generate the default .config, gen/config/kernel.conf, and gen/include/osv/kernel_config.h if not generated yet
 $(out)/.config: $(CONF_FILES) $(out)/kbuild/kconfig/conf
 	$(call quiet, mode=$(mode) arch=$(arch) CONFIG_=CONF_ KCONFIG_AUTOHEADER=$(out)/gen/include/osv/kernel_config.h KCONFIG_AUTOCONFIG=$(out)/gen/config/kernel.conf KCONFIG_RUSTCCFG=$(out)/gen/include/osv/rustc_cfg KCONFIG_CONFIG=$(out)/.config $(out)/kbuild/kconfig/conf -s conf/kconfig/main --alldefconfig, CONF_DEF $(out)/.config)
+	$(apply_conf_overrides)
 
 #Generate the .config.yes, gen/include/osv/kernel_yes_config.h with all available options
 #conf --allyesconfig writes its auto files only if gen/config_yes/kernel_yes.conf does not exist yet,
