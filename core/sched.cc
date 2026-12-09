@@ -30,6 +30,10 @@
 #include <osv/kernel_config_fork.h>
 #if CONF_fork
 #include <osv/fork_arena.hh>
+// Defined in libc/process/fork.cc: take and drop a reference on the fork
+// process a thread of an exec'd program belongs to (see fork_process()).
+extern "C" void fork_process_get(void *p);
+extern "C" void fork_process_put(void *p);
 #endif
 #include <osv/app.hh>
 #include <osv/symbols.hh>
@@ -1334,6 +1338,11 @@ thread::thread(std::function<void ()> func, attr attr, bool main, bool app)
     _current_as = sched::s_current ? sched::s_current->_current_as
                                    : mmu::kernel_address_space();
     mmu::as_hold(_current_as);
+    // An application thread of an exec'd fork child belongs to its process.
+    if (app && sched::s_current && sched::s_current->_fork_process) {
+        _fork_process = sched::s_current->_fork_process;
+        fork_process_get(_fork_process);
+    }
 #endif
 
     if (!main && sched::s_current) {
@@ -1481,6 +1490,7 @@ thread::~thread()
     free_syscall_stack();
     rcu_dispose(_detached_state.release());
 #if CONF_fork
+    fork_process_put(_fork_process);
     // Last: the last thread of a fork child's address space retires it.
     mmu::as_release(_current_as);
 #endif
@@ -1493,6 +1503,10 @@ void thread::set_address_space(mmu::address_space *as)
     auto old = _current_as;
     _current_as = as;
     mmu::as_release(old);
+    // A thread placed in an address space belongs to the process that
+    // address space names, not to the exec'd program that created it.
+    fork_process_put(_fork_process);
+    _fork_process = nullptr;
 }
 #endif
 
