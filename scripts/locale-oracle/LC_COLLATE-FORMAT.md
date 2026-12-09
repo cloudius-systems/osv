@@ -19,7 +19,7 @@ needs at least 19 items, glibc's minimum.  The items OSv reads (item numbers as 
 | item | name | what |
 |---|---|---|
 | 0 | NRULES | a word: the number of levels, 0 to 32.  0 (a locale compiled from C) means byte order for strcoll/strxfrm and code point order for the wide forms, and no other item is read. |
-| 1 | RULESETS | NRULES rule bytes per section (6.3) |
+| 1 | RULESETS | NRULES rule bytes per section (section 3) |
 | 2 | TABLEMB | 256 int32 values, one per first byte (section 2) |
 | 3 | WEIGHTMB | the narrow weight records (section 3) |
 | 4 | EXTRAMB | the narrow lists (section 2) |
@@ -67,8 +67,9 @@ The weight record is at `WEIGHTMB + offset` (narrow) or `WEIGHTWC + 4 * offset` 
 weight sequence per level, in level order: a length (a byte, or a word) and that many units (bytes, or
 words).  A length of 0 means the element is ignorable at that level.
 
-The rules of an element at level `l` are the byte `RULESETS[section * NRULES + l]`: the value 2 is
-`backward` (otherwise the level is forward), and the value 4 is `position`.
+The rules of an element at level `l` are the byte `RULESETS[section * NRULES + l]`, a set of bits: bit
+value 2 means `backward` (without it the level is forward), and bit value 4 means `position`.  A level can be
+both (6).
 
 ## 4. Validation (locale-data.cc)
 
