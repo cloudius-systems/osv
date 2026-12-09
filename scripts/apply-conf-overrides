@@ -1,0 +1,91 @@
+#!/bin/bash
+#
+# Copyright (C) 2026 Nadav Har'El
+#
+# This work is open source software, licensed under the terms of the
+# BSD license as described in the LICENSE file in the top-level directory.
+#
+# Set the kernel configuration options given on the build command line,
+# such as "scripts/build conf_hide_symbols=1", in the build's .config, as
+# "make menuconfig" would.  The main makefile takes conf_* values from the
+# command line over the ones in gen/config/kernel_conf.mk, so without this
+# the makefile and the kernel_config_*.h headers would disagree.
+#
+# Called from conf/Makefile with the path of .config and the conf_NAME=VALUE
+# assignments of the command line.  Only boolean kconfig options are set,
+# from the values 1 and 0; other variables are left to the makefile.  It
+# fails if kconfig cannot give an option the value asked for, e.g. because
+# an option it depends on is off.
+
+config=$1
+shift
+[ -f "$config" ] || exit 0
+
+# The type of kconfig option $1 ("bool" or "def_bool" for a boolean), or
+# nothing if conf/kconfig does not define it.
+option_type() {
+    awk -v name="$1" '
+        $1 == "config" { in_option = ($2 == name); next }
+        in_option && $1 ~ /^(bool|def_bool|tristate|string|int|hex)$/ { print $1; exit }
+    ' conf/kconfig/*
+}
+
+# On failure, leave .config as it was.
+saved=$(mktemp)
+cp "$config" "$saved"
+trap 'rm -f "$saved"' EXIT
+fail() {
+    echo "$1" >&2
+    cp "$saved" "$config"
+    exit 1
+}
+
+wanted=()
+changed=0
+for assignment in "$@"; do
+    name=${assignment%%=*}
+    name=${name#conf_}
+    value=${assignment#*=}
+    case $(option_type "$name") in
+    bool|def_bool) ;;
+    *) continue ;;
+    esac
+    symbol=CONF_$name
+    case $value in
+    1) line="$symbol=y" ;;
+    0) line="# $symbol is not set" ;;
+    *) fail "conf_$name=$value: the kernel configuration option $name takes 1 or 0" ;;
+    esac
+    wanted+=("$line")
+    grep -qxF "$line" "$config" && continue
+    changed=1
+    if grep -qE "^($symbol=|# $symbol is not set$)" "$config"; then
+        sed -i -E "s/^($symbol=.*|# $symbol is not set)$/$line/" "$config"
+    else
+        # Not in .config: an option it depends on is off.
+        echo "$line" >> "$config"
+    fi
+done
+[ $changed = 1 ] || exit 0
+
+# Let kconfig apply the options' dependencies, then check that each option
+# kept the value asked for.  conf also writes its generated headers; the
+# makefile regenerates them from .config, so put these aside.
+auto=$(mktemp -d)
+trap 'rm -rf "$saved" "$auto"' EXIT
+CONFIG_=CONF_ KCONFIG_CONFIG="$config" KCONFIG_AUTOHEADER="$auto/autoconf.h" \
+    KCONFIG_AUTOCONFIG="$auto/auto.conf" KCONFIG_RUSTCCFG="$auto/rustc_cfg" \
+    "$(dirname "$config")"/kbuild/kconfig/conf -s conf/kconfig/main --olddefconfig ||
+    fail "kconfig failed to apply the command line options"
+for line in "${wanted[@]}"; do
+    if [[ $line == "# "* ]]; then
+        symbol=${line#\# }
+        symbol=${symbol% is not set}
+        grep -qx "$symbol=y" "$config" || continue
+        fail "conf_${symbol#CONF_}=0: another kernel configuration option selects it"
+    else
+        grep -qxF "$line" "$config" && continue
+        symbol=${line%=y}
+        fail "conf_${symbol#CONF_}=1: the kernel configuration does not allow it, an option it depends on is off (see make menuconfig)"
+    fi
+done
