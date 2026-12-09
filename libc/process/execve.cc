@@ -157,9 +157,13 @@ int execve(const char *path, char *const argv[], char *const envp[])
         // stack, then call a lambda that switches CR3, destroys old_as, and
         // runs the program.  It never returns.
         // Keep a use of the child address space across the switch, so it is
-        // not retired while this thread still runs on its stack.
+        // not retired while this thread still runs on its stack.  The exec'd
+        // program stays in the child's fork process, which its address space
+        // named until now.
+        void *proc = osv::fork::hold_current_process();
         mmu::as_hold(old_as);
         self->set_address_space(mmu::kernel_address_space());
+        self->set_fork_process(proc);
         asm volatile(
             "movq %0, %%rsp \n\t"
             "movq %0, %%rbp \n\t"
