@@ -1309,6 +1309,14 @@ int chdir(const char *pathname)
         goto out_errno;
     }
 
+    {
+        // As on Linux, the cwd ends in "/" only when it is the root.
+        // task_conv() keeps a trailing "/" (lookups need it), so drop it here.
+        size_t n = strlen(path);
+        while (n > 1 && path[n - 1] == '/') {
+            path[--n] = '\0';
+        }
+    }
     replace_cwd(t, fp, [&]() { strlcpy(t->t_cwd, path, sizeof(t->t_cwd)); return 0; });
 
     trace_vfs_chdir_ret();

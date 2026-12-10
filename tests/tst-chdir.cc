@@ -79,6 +79,18 @@ int main(int argc, char **argv)
     getcwd(buf, sizeof(buf));
     expect(strcmp(buf, "/" SUBDIR "/tst-chdir"), 0);
     expect(chdir("/"), 0);
+    // getcwd() never ends in "/" except for the root, however chdir() was
+    // given the directory.
+    expect(chdir("/" SUBDIR "/tst-chdir/"), 0);
+    expect(getcwd(buf, sizeof(buf)), buf);
+    expect(strcmp(buf, "/" SUBDIR "/tst-chdir"), 0);
+    expect(chdir("/" SUBDIR), 0);
+    expect(chdir("tst-chdir/."), 0);
+    expect(getcwd(buf, sizeof(buf)), buf);
+    expect(strcmp(buf, "/" SUBDIR "/tst-chdir"), 0);
+    expect(chdir("//"), 0);
+    expect(getcwd(buf, sizeof(buf)), buf);
+    expect(strcmp(buf, "/"), 0);
 
 #if !defined(READ_ONLY_FS)
     // getcwd() of a working directory that was removed fails with ENOENT,
