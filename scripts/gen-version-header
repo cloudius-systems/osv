@@ -26,5 +26,5 @@ then
     rm $tmp
 else
     mkdir -p $(dirname $output)
-    mv $tmp $output
+    mv $tmp $output && echo "  GEN $output"
 fi

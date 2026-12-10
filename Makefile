@@ -2505,9 +2505,10 @@ generated-headers: $(out)/gen/include/bits/alltypes.h perhaps-modify-version-h p
 # While other generated headers only need to be generated once, version.h
 # should be recreated on every compilation. To avoid a cascade of
 # recompilation, the rule below makes sure not to modify version.h's timestamp
-# if the version hasn't changed.
+# if the version hasn't changed.  The rules below run on every make, so their
+# scripts print "GEN" themselves, only when they replace a file.
 perhaps-modify-version-h:
-	$(call quiet, sh scripts/gen-version-header $(out)/gen/include/osv/version.h, GEN gen/include/osv/version.h)
+	$(call very-quiet, sh scripts/gen-version-header $(out)/gen/include/osv/version.h)
 .PHONY: perhaps-modify-version-h
 #
 # This generates 3 files included by linux.cc - syscalls_config.h, syscalls.cc and syscall_tracepoints.cc.
@@ -2517,7 +2518,7 @@ perhaps-modify-version-h:
 # In either case, syscalls_config.h will contain list of '#define CONF_syscall_*' statements for each selected
 # syscall
 perhaps-modify-syscalls-h:
-	$(call quiet, bash scripts/gen-syscalls $(out)/gen/include/osv/ $(conf_syscalls_list_file), GEN gen/include/osv/syscall_*)
+	$(call very-quiet, bash scripts/gen-syscalls $(out)/gen/include/osv/ $(conf_syscalls_list_file))
 .PHONY: perhaps-modify-syscalls-h
 
 # Using 'if ($(conf_drivers_*),1)' in the rules below is enough to include whole object
@@ -2528,7 +2529,7 @@ perhaps-modify-syscalls-h:
 # This allows for fairly rapid rebuilding of the kernel for specified profiles
 # as only few files need to be re-compiled.
 perhaps-modify-drivers-config-h:
-	$(call quiet, sh scripts/gen-drivers-config-header $(arch) $(out)/gen/include/osv/drivers_config.h, GEN gen/include/osv/drivers_config.h)
+	$(call very-quiet, sh scripts/gen-drivers-config-header $(arch) $(out)/gen/include/osv/drivers_config.h)
 .PHONY: perhaps-modify-drivers-config-h
 
 $(out)/gen/include/bits/alltypes.h: include/api/$(arch)/bits/alltypes.h.sh
