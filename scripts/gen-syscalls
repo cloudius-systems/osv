@@ -59,8 +59,6 @@ EOL
 if cmp -s $syscalls_header $target_dir/syscalls_config.h
 then
   rm $syscalls_header
-  rm -f "$syscalls_list_file"
-  exit 0
 else
   mv $syscalls_header $target_dir/syscalls_config.h && echo "  GEN ${target_dir%/}/syscalls_config.h"
 fi
