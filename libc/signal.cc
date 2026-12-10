@@ -92,6 +92,9 @@ extern "C" struct sigaction *fork_child_signal_actions_for(mmu::address_space *c
 extern "C" void fork_init_child_signal_actions(mmu::address_space *child_as,
                                     const struct sigaction *parent_table);
 extern "C" void fork_release_child_signal_actions(mmu::address_space *child_as);
+extern "C" struct sigaction *fork_exec_signal_actions(pid_t pid, void **proc);
+extern "C" void fork_exec_signal_done(void *proc);
+extern "C" void fork_process_put(void *proc);
 // Table for sigaction()/generate_signal(): the current fork child's private
 // copy if we are in one, else the global array.
 static inline struct sigaction *current_signal_actions()
@@ -666,6 +669,18 @@ int kill(pid_t pid, int sig)
         mmu::address_space *as = nullptr;
         ~as_use() { mmu::as_release(as); }
     } target_use;
+    // The process of an exec'd child and a use of its table, held while kill()
+    // uses the table (fork_exec_signal_actions()).
+    struct exec_use {
+        void *proc = nullptr;
+        ~exec_use() {
+            if (proc) {
+                fork_exec_signal_done(proc);
+                fork_process_put(proc);
+            }
+        }
+    } exec_use;
+    struct sigaction *exec_actions = nullptr;
     bool registered = false;
     // A LIVE fork-backend's OWN latch/barrier self-signal (SIGURG/SIGUSR1)
     // must run its handler in the CALLER's own COW address space.  The base
@@ -684,14 +699,16 @@ int kill(pid_t pid, int sig)
     if (pid != getpid() && pid != 0 && pid != -1 && pid != OSV_PID && pid != -OSV_PID) {
         target_as = target_use.as = osv::fork::hold_as_for_pid(pid, &registered);
         if (!target_as) {
-            if (registered) {
-                // A child that has exited but is not reaped yet, or one that
-                // exec'd: its own address space is gone, so, as for a zombie,
-                // the signal is accepted and has no effect.
+            if (!registered) {
+                errno = ESRCH;
+                return -1;
+            }
+            if (!(exec_actions = fork_exec_signal_actions(pid, &exec_use.proc))) {
+                // A child that has exited but is not reaped yet: its own
+                // address space is gone, so, as for a zombie, the signal is
+                // accepted and has no effect.
                 return 0;
             }
-            errno = ESRCH;
-            return -1;
         }
     } else if (pid == getpid()) {
         // A live fork child signalling its own pid: use the child's signal
@@ -704,6 +721,9 @@ int kill(pid_t pid, int sig)
         // the global table.  The child-exit SIGCHLD goes to the parent's pid
         // (fork.cc child_exited), not here.
         target_as = target_use.as = osv::fork::hold_as_for_pid(pid, &registered);
+        if (!target_as && registered) {
+            exec_actions = fork_exec_signal_actions(pid, &exec_use.proc);
+        }
         // Two PostgreSQL self-signals run their handler INLINE in the caller,
         // which is already in this backend's COW address space on a faultable
         // stack, so the handler sets the flag / pokes the self-pipe in the
@@ -759,8 +779,10 @@ int kill(pid_t pid, int sig)
         return 0;
     }
     // A targeted live fork child uses THAT child's signal table (it installed
-    // its own handler); everything else uses the global/top-level table.
-    struct sigaction *actions = signal_actions;
+    // its own handler), and a child that exec'd its program's table, whose
+    // handler runs on a thread in AS0, where the program is.  Everything else
+    // uses the global/top-level table.
+    struct sigaction *actions = exec_actions ? exec_actions : signal_actions;
     if (target_as) {
         struct sigaction *tt = fork_child_signal_actions_for(target_as);
         if (tt) {
@@ -781,6 +803,13 @@ int kill(pid_t pid, int sig)
         if (sig == SIGCHLD || sig == SIGURG || sig == SIGWINCH) {
             return 0;
         }
+#if CONF_fork
+        if (exec_actions) {
+            // NB: ending a program a fork child exec'd is not implemented:
+            // the signal is accepted and has no effect.
+            return 0;
+        }
+#endif
         // Our default is to power off.
         debugf("Uncaught signal %d (\"%s\"). Powering off.\n",
                 sig, strsignal(sig));
@@ -876,6 +905,7 @@ int kill(pid_t pid, int sig)
                 osv::fork::release_pid_thread(pid);
             }
         }
+        void *exec_proc = exec_use.proc;
 #endif
         auto t = sched::thread::make(run_handler,
                 sched::thread::attr().detached().stack(65536).name("signal_handler"),
@@ -895,6 +925,20 @@ int kill(pid_t pid, int sig)
         //    The top-level app and kernel already have _current_as == AS0, so
         //    this is a no-op for them and the non-fork path is unchanged.
         t->set_address_space(target_as ? target_as : mmu::kernel_address_space());
+        // A handler of an exec'd program belongs to its process, so its
+        // getpid(), waitpid() and sigaction() are the program's.  The thread
+        // takes over kill()'s reference, and holds kill()'s use of the table
+        // until it has ended (the reaper runs the cleanup).
+        if (exec_proc) {
+            t->set_fork_process(exec_proc);
+            t->set_cleanup([t, exec_proc] {
+                // The thread's reference keeps the process until dispose(),
+                // which also destroys this closure.
+                fork_exec_signal_done(exec_proc);
+                sched::thread::dispose(t);
+            });
+            exec_use.proc = nullptr;
+        }
 #endif
         t->start();
     }
@@ -919,9 +963,11 @@ int pause(void) {
 // Interval timers: setitimer(), getitimer() and alarm().
 //
 // POSIX gives each process its own ITIMER_REAL and ITIMER_VIRTUAL.  Under
-// CONF_fork a process is an address space, so the timers are kept per address
-// space: an entry is created on the first setitimer() in that address space and
-// released with it (fork child teardown and execve()).  A fork child starts
+// CONF_fork a process is an address space, or the fork process of a program a
+// child exec'd, which runs in the kernel's address space, so the timers are
+// kept per address space or fork process: an entry is created on the first
+// setitimer() there and released with it (fork child teardown, execve(), the
+// program's end and the fork process's last reference).  A fork child starts
 // with no timer, as POSIX requires.  Expiry sends the signal to the pid that
 // armed the timer, so it runs that process's handler.  Without CONF_fork there
 // is one process and one pair of timers.
@@ -956,11 +1002,7 @@ struct process_itimers {
     itimer_entry t[2];                    // ITIMER_REAL, ITIMER_VIRTUAL
 };
 
-#if CONF_fork
-using process_key = mmu::address_space *;
-#else
 using process_key = void *;
-#endif
 
 class itimers {
 public:
@@ -992,7 +1034,13 @@ static __thread bool t_owns_itimer;
 static process_key current_process()
 {
 #if CONF_fork
-    return mmu::current_address_space();
+    auto *as = mmu::current_address_space();
+    if (as == mmu::kernel_address_space()) {
+        if (auto *proc = sched::thread::current()->fork_process()) {
+            return proc;
+        }
+    }
+    return as;
 #else
     return nullptr;
 #endif
@@ -1152,7 +1200,7 @@ void itimers::cancel_this_thread()
 }
 
 #if CONF_fork
-// Drop a process's timers when its address space goes away.
+// Drop a process's timers when it ends.
 void itimers::release(process_key key)
 {
     process_itimers *p = nullptr;
@@ -1242,10 +1290,11 @@ void cancel_this_thread_alarm()
 
 #if CONF_fork
 // Called when a fork child's address space is torn down or replaced by
-// execve(): its timers die with the process.
-extern "C" void fork_release_process_itimers(mmu::address_space *as)
+// execve(), and when a program a child exec'd ends (@key is then its fork
+// process): its timers die with the process.
+extern "C" void fork_release_process_itimers(void *key)
 {
-    g_itimers.release(as);
+    g_itimers.release(key);
 }
 #endif
 

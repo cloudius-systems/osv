@@ -62,8 +62,9 @@ extern "C" void fork_clear_gfdt_slot_if(int fd, struct file *fp);
 // a different file there, which the reaper must not touch).
 extern "C" void fork_reap_close_child_opened_fd(int fd, struct file *fp);
 
-// Provided by libc/signal.cc: drop a process's interval timers.
-extern "C" void fork_release_process_itimers(mmu::address_space *as);
+// Provided by libc/signal.cc: drop a process's interval timers, keyed by its
+// address space or, for a program a fork child exec'd, its fork process.
+extern "C" void fork_release_process_itimers(void *key);
 
 
 namespace osv {
@@ -104,6 +105,8 @@ struct process {
     process *parent = nullptr;       // the forking process, referenced; nullptr: top level
     bool forked = false;             // under g_fd_lock: this process has forked
     pid_t pid = 0;                   // the fork child's pid, which an exec'd program keeps
+    struct sigaction *exec_actions = nullptr;   // the dispositions of the program it exec'd
+    unsigned exec_users = 0;         // under g_pid_lock: kill()s and handlers using them
 };
 // How many live processes have forked.  While none has, a fork process's
 // close() skips the hand-over below without taking g_fd_lock.
@@ -136,6 +139,9 @@ struct pid_thread {
 };
 std::unordered_map<pid_t, pid_thread> g_pid_thread;
 condvar g_pid_thread_cv;
+// The process of each fork child that exec'd, until its reap.  fork()'s
+// reference keeps it alive that long.
+std::unordered_map<pid_t, process *> g_pid_exec;
 
 // ---- fork fd-inheritance -------------------------------------------------
 //
@@ -549,8 +555,10 @@ extern "C" void fork_process_put(void *p)
         if (proc->forked) {
             g_forked_processes.fetch_sub(1, std::memory_order_relaxed);
         }
+        fork_release_process_itimers(proc);
         {
             fork_arena::kernel_heap_scope kh;
+            delete[] proc->exec_actions;
             delete proc;
         }
         proc = parent;
@@ -592,7 +600,9 @@ extern "C" struct sigaction *fork_child_signal_actions()
 {
     mmu::address_space *child_as = current_child_as();
     if (!child_as) {
-        return nullptr;
+        // A program a fork child exec'd has the table execve() gave it.
+        auto *proc = static_cast<process *>(sched::thread::current()->fork_process());
+        return proc ? proc->exec_actions : nullptr;
     }
     SCOPE_LOCK(g_sig_lock);
     auto it = g_child_sigtables.find(child_as);
@@ -617,6 +627,77 @@ extern "C" struct sigaction *fork_child_signal_actions_for(mmu::address_space *c
         return nullptr;
     }
     return it->second->actions;
+}
+
+// The dispositions of the program fork child @pid exec'd, or nullptr if @pid
+// did not exec or its program has ended.  kill() of such a pid runs the
+// program's handler.  The lookup takes, under g_pid_lock, a reference on the
+// process in *@proc and a use of the table, which fork_exec_signal_done()
+// drops: exec_program_ended() waits for the uses.
+extern "C" struct sigaction *fork_exec_signal_actions(pid_t pid, void **proc)
+{
+    SCOPE_LOCK(g_pid_lock);
+    auto it = g_pid_exec.find(pid);
+    if (it == g_pid_exec.end()) {
+        return nullptr;
+    }
+    fork_process_get(it->second);
+    it->second->exec_users++;
+    *proc = it->second;
+    return it->second->exec_actions;
+}
+
+extern "C" void fork_exec_signal_done(void *p)
+{
+    SCOPE_LOCK(g_pid_lock);
+    if (--static_cast<process *>(p)->exec_users == 0) {
+        g_pid_thread_cv.wake_all();
+    }
+}
+
+// Give the program process @p exec's its dispositions, as POSIX execve()
+// does: the caller's, with a caught signal back to SIG_DFL, as its handler
+// is not in the new program, and an ignored one still ignored.  The first
+// exec copies the fork child's table; a later one resets the program's own.
+void exec_signal_actions(void *p)
+{
+    auto *proc = static_cast<process *>(p);
+    if (!proc) {
+        return;
+    }
+    struct sigaction *mine = fork_child_signal_actions();
+    fork_arena::kernel_heap_scope kh;
+    WITH_LOCK(g_pid_lock) {
+        auto *t = proc->exec_actions ? proc->exec_actions : new struct sigaction[nsignals]();
+        for (unsigned i = 0; i < nsignals; ++i) {
+            if (t != proc->exec_actions && mine) {
+                t[i] = mine[i];
+            }
+            bool ignored = t[i].sa_handler == SIG_IGN;
+            t[i] = {};
+            t[i].sa_handler = ignored ? SIG_IGN : SIG_DFL;
+        }
+        proc->exec_actions = t;
+        g_pid_exec[proc->pid] = proc;
+    }
+}
+
+void exec_program_ended()
+{
+    auto *proc = static_cast<process *>(sched::thread::current()->fork_process());
+    if (!proc) {
+        return;
+    }
+    WITH_LOCK(g_pid_lock) {
+        g_pid_exec.erase(proc->pid);
+        while (proc->exec_users) {
+            g_pid_thread_cv.wait(&g_pid_lock);
+        }
+    }
+    // No handler of the program runs now to arm a timer again.  NB: a thread
+    // of the program that outlives main() can, and until the last
+    // fork_process_put() drops it, that timer's signal finds no handler.
+    fork_release_process_itimers(proc);
 }
 
 // Give @child_as its own copy of the signal dispositions, seeded from the
@@ -681,6 +762,7 @@ void unregister_pid(pid_t pid, mmu::address_space *as)
     SCOPE_LOCK(g_pid_lock);
     g_as_pid.erase(as);
     g_pid_as.erase(pid);
+    g_pid_exec.erase(pid);
     // The caller disposes of the thread next: wait for the signal handlers
     // that hold it to finish interrupting it.
     auto it = g_pid_thread.find(pid);
@@ -722,7 +804,9 @@ pid_t pid_for_current()
 {
     auto *as = mmu::current_address_space();
     if (!as || as == mmu::kernel_address_space()) {
-        return OSV_PID;
+        // A program a fork child exec'd keeps the child's pid.
+        auto *proc = static_cast<process *>(sched::thread::current()->fork_process());
+        return proc ? proc->pid : OSV_PID;
     }
     SCOPE_LOCK(g_pid_lock);
     auto it = g_as_pid.find(as);
@@ -804,7 +888,7 @@ bool exit_current_child(int status)
     }
     // The process's timers die with it.  Do it now rather than at reap time,
     // so a timer cannot fire into an exited process before the reaper runs.
-    // An exec'd child runs in AS0, whose timers are the top-level app's.
+    // An exec'd program runs in AS0; exec_program_ended() releases its timers.
     auto *as = mmu::current_address_space();
     if (as != mmu::kernel_address_space()) {
         fork_release_process_itimers(as);
