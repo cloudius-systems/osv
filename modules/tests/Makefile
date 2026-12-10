@@ -174,6 +174,7 @@ tests := tst-iovcnt-guard.so tst-pthread.so misc-ramdisk.so tst-vblk.so tst-blk-
 	tst-epoll-pwait2.so \
 	tst-splice.so \
 	tst-fs-syscalls.so \
+	tst-append-offset.so \
 	tst-vfs-mount-pins.so \
 	tst-mmap-private-race.so \
 	tst-prctl.so \
