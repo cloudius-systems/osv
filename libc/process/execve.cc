@@ -73,7 +73,12 @@ static void execve_run_and_exit(const std::string *path,
         }
         // A successful execve() does not return to the caller: run the
         // program to completion on this thread and exit with its return code.
+        // join() drops the application's reference to the program's object;
+        // ours keeps it loaded until no signal handler of it runs.
+        auto lib = child->lib();
         rc = child->join();
+        osv::fork::exec_program_ended();
+        lib.reset();
         // _exit() does not unwind, so drop the application here: that unloads
         // the program and frees its ELF namespace for the next exec.
     }
@@ -164,6 +169,7 @@ int execve(const char *path, char *const argv[], char *const envp[])
         // program stays in the child's fork process, which its address space
         // named until now.
         void *proc = osv::fork::hold_current_process();
+        osv::fork::exec_signal_actions(proc);
         mmu::as_hold(old_as);
         self->set_address_space(mmu::kernel_address_space());
         self->set_fork_process(proc);
@@ -186,7 +192,16 @@ int execve(const char *path, char *const argv[], char *const envp[])
         __builtin_unreachable();
     }
 
-    // Not a fork child (or already in AS0): run the target directly.
+    // Not a fork child (or already in AS0): run the target directly.  A program
+    // a fork child exec'd stays that child's process, with its dispositions
+    // reset.  NB: a target that exists but does not load returns with them
+    // reset.
+    if (self->fork_process()) {
+        if (::access(path, F_OK) != 0) {
+            return libc_error(ENOENT);
+        }
+        osv::fork::exec_signal_actions(self->fork_process());
+    }
     osv::shared_app_t child;
     try {
         // new_program=true => fresh ELF namespace, so the exec'd program gets
@@ -201,7 +216,10 @@ int execve(const char *path, char *const argv[], char *const envp[])
         // rather than reporting every launch failure inaccurately.
         return libc_error(ENOENT);
     }
+    auto lib = child->lib();
     int rc = child->join();
+    osv::fork::exec_program_ended();
+    lib.reset();
     child.reset();   // see execve_run_and_exit()
     _exit(rc);
     // not reached
