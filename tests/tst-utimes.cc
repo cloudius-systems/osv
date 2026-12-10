@@ -155,13 +155,33 @@ int main(int argc, char *argv[])
         st.st_atim.tv_sec, st.st_atim.tv_nsec,
         st.st_mtim.tv_sec, st.st_mtim.tv_nsec);
 
-#ifndef LINUX
-    /* Force utimes to fail */
-    times[0].tv_sec = -1;
+    /* As on Linux, a time before 1970 (a negative tv_sec) is valid */
+    init_timeval(times[0], -1, 0);
+    init_timeval(times[1], -100, 1234);
+    ret = utimes(path, times);
+    report(ret == 0, "check if utimes worked with times before 1970");
+    report(stat(path, &st) == 0, "stat the file again");
+    report(compare_time(times[0], st.st_atim),
+        "check changes made to atime before 1970");
+    report(compare_time(times[1], st.st_mtim),
+        "check changes made to mtime before 1970");
+
+    /* A time before 1901 needs more than 32 bits too: an ext4 inode cannot
+     * hold it and clamps it to INT32_MIN, as on Linux */
+    init_timeval(times[0], -0x80000064LL, 0);
+    init_timeval(times[1], -0x80000064LL, 5678);
+    ret = utimes(path, times);
+    report(ret == 0, "check if utimes worked with times before 1901");
+    report(stat(path, &st) == 0, "stat the file again");
+    report((compare_time(times[0], st.st_atim) && compare_time(times[1], st.st_mtim)) ||
+           (st.st_atim.tv_sec == INT32_MIN && st.st_mtim.tv_sec == INT32_MIN),
+        "check changes made to atime and mtime before 1901");
+
+    /* Force utimes to fail with an invalid tv_usec */
+    init_timeval(times[0], 1234, 1000000);
     ret = utimes(path, times);
     report(ret == -1 && errno == EINVAL,
         "check if utimes failed as desired!");
-#endif
 
     /* Check if utimes works with NULL as argument */
     ret = utimes(path, NULL);
