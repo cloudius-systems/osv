@@ -605,6 +605,9 @@ static long sys_set_tid_address(int *tidptr)
 }
 #endif
 
+// sys_clone3() calls sys_clone(), and arch/*/clone.cc compiles clone_thread()
+// under the same condition.
+#if CONF_syscall_sys_clone || CONF_syscall_sys_clone3
 #define CLONE_THREAD           0x00010000
 #define CLONE_CHILD_SETTID     0x01000000
 #define CLONE_PARENT_SETTID    0x00100000
@@ -670,6 +673,7 @@ int sys_clone(unsigned long flags, void *child_stack, int *ptid, unsigned long n
     //TODO: Does it mean new thread should inherit signal mask of the parent?
     return t->id();
 }
+#endif
 
 struct clone_args {
      u64 flags;
