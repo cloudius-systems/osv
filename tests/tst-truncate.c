@@ -5,6 +5,26 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <errno.h>
+
+/* As on Linux, ftruncate() needs a regular file open for writing. */
+static int ftruncate_fails_einval(const char *what, const char *path, int flags)
+{
+	int fd = open(path, flags);
+	if (fd < 0) {
+		perror(what);
+		return 0;
+	}
+	int ret = ftruncate(fd, 1);
+	int error = errno;
+	close(fd);
+	if (ret != -1 || error != EINVAL) {
+		printf("ftruncate of %s: got %d (%s), expected EINVAL\n",
+		       what, ret, ret ? strerror(error) : "success");
+		return 0;
+	}
+	return 1;
+}
 
 int main(int argc, char const *argv[])
 {
@@ -44,6 +64,39 @@ int main(int argc, char const *argv[])
 
 	close(fd);
 
+	const char *dir = "/tmp/tst-truncate-dir";
+	if (mkdir(dir, 0755)) {
+		perror("mkdir");
+		return 1;
+	}
+	int fails = 0;
+	fails += !ftruncate_fails_einval("a read-only file", path, O_RDONLY);
+	fails += !ftruncate_fails_einval("a directory", dir, O_RDONLY);
+	fails += !ftruncate_fails_einval("/dev/null", "/dev/null", O_WRONLY);
+	rmdir(dir);
+	if (fails) {
+		return 1;
+	}
+
+	struct stat st;
+	if (stat(path, &st) || st.st_size != 2) {
+		printf("the read-only ftruncate changed the file size\n");
+		return 1;
+	}
+
+	fd = open(path, O_WRONLY);
+	if (fd < 0 || ftruncate(fd, 1)) {
+		perror("ftruncate of a file open for writing");
+		return 1;
+	}
+	close(fd);
+
+	if (stat(path, &st) || st.st_size != 1) {
+		printf("ftruncate did not set the file size\n");
+		return 1;
+	}
+
+	unlink(path);
 	printf("Ok\n");
 	return 0;
 }

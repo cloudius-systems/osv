@@ -1462,6 +1462,10 @@ sys_ftruncate(struct file *fp, off_t length)
 	struct vnode *vp;
 	int error;
 
+	/* As on Linux, only a regular file open for writing can be truncated. */
+	if (!(fp->f_flags & FWRITE))
+		return EINVAL;
+
 	if (!fp->f_dentry) {
 		// No VFS dentry — delegate to the file object's own truncate().
 		// special_file::truncate() returns EINVAL by default, but
@@ -1470,6 +1474,9 @@ sys_ftruncate(struct file *fp, off_t length)
 	}
 
 	vp = fp->f_dentry->d_vnode;
+	if (vp->v_type != VREG)
+		return EINVAL;
+
 	vn_lock(vp);
 	error = VOP_TRUNCATE(vp, length);
 	vn_unlock(vp);
