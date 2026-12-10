@@ -39,6 +39,14 @@ namespace fork {
 // child passes it to sched::thread::set_fork_process(), so the exec'd program
 // keeps the child's view of the file descriptors.
 void *hold_current_process();
+// Give the program process @proc (hold_current_process()) is about to exec its
+// signal dispositions: the caller's, reset as POSIX execve() resets them.
+// Called by execve() before it starts the program.
+void exec_signal_actions(void *proc);
+// The program the calling thread exec'd has ended: from now on kill() runs no
+// handler of it, and on return none runs, so that the program can be
+// unloaded.  NB: a signal handler that calls it waits for itself.
+void exec_program_ended();
 
 // Register a fork() child of @parent_pid with child pid @child_pid.  Called in
 // the PARENT before the child thread is started, so the entry is present in the
