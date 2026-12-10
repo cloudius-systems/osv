@@ -17,6 +17,8 @@
 #include <sys/socket.h>
 #include <sys/poll.h>
 #include <utility>
+#include <algorithm>
+#include <cstring>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -165,10 +167,15 @@ static int msg_uio(const struct msghdr* msg, uio_rw rw, uio* u)
     return 0;
 }
 
-// Check the control messages of a sendmsg(): a malformed one fails with
-// EINVAL, as on Linux, and any other with EOPNOTSUPP, since none is carried.
-// A buffer too short for one header holds none.
-static int check_cmsgs(const struct msghdr* msg)
+// Most files one SCM_RIGHTS message may pass, as on Linux (SCM_MAX_FD).
+static constexpr size_t max_passed_files = 253;
+
+// Collect the files of the SCM_RIGHTS messages of a sendmsg() into *@files.
+// A malformed control message, or more than max_passed_files files, fails
+// with EINVAL and a closed descriptor with EBADF, as on Linux; any other
+// control message (SCM_CREDENTIALS among them) with EOPNOTSUPP, since none
+// is carried.  A buffer too short for one header holds none.
+static int take_rights(const struct msghdr* msg, pipe_buffer::rights* files)
 {
     const char* base = static_cast<const char*>(msg->msg_control);
     size_t len = msg->msg_controllen;
@@ -181,9 +188,59 @@ static int check_cmsgs(const struct msghdr* msg)
         if (c->cmsg_len < sizeof(struct cmsghdr) || c->cmsg_len > len - off) {
             return EINVAL;
         }
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) {
+            return EOPNOTSUPP;
+        }
+        size_t n = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        if (files->size() + n > max_passed_files) {
+            return EINVAL;
+        }
+        for (size_t i = 0; i < n; i++) {
+            int fd;
+            memcpy(&fd, CMSG_DATA(c) + i * sizeof(int), sizeof(int));
+            fileref f = fileref_from_fd(fd);
+            if (!f) {
+                return EBADF;
+            }
+            files->push_back(std::move(f));
+        }
         off += CMSG_ALIGN(c->cmsg_len);
     }
-    return EOPNOTSUPP;
+    return 0;
+}
+
+// Give the files a recvmsg() received new descriptors, in one SCM_RIGHTS
+// message in @msg's control buffer, as Linux's scm_detach_fds() does: as
+// many as the buffer has room for, and MSG_CTRUNC if any did not fit or no
+// descriptor was free.  The files that did not get one are released when
+// @files goes.
+static void give_rights(struct msghdr* msg, pipe_buffer::rights& files)
+{
+    size_t len = msg->msg_control ? msg->msg_controllen : 0;
+    size_t room = len > CMSG_LEN(0) ? (len - CMSG_LEN(0)) / sizeof(int) : 0;
+    auto c = static_cast<struct cmsghdr*>(msg->msg_control);
+    msg->msg_controllen = 0;
+    size_t given = 0;
+    for (; given < std::min(room, files.size()); given++) {
+        int fd;
+        if (fdalloc(files[given].get(), &fd) != 0) {
+            break;
+        }
+        memcpy(CMSG_DATA(c) + given * sizeof(int), &fd, sizeof(int));
+    }
+    if (given > 0) {
+        // Clear the whole header first: our cmsg_len is 32 bits followed
+        // by padding, but a program built against glibc reads a 64-bit
+        // size_t there.
+        memset(c, 0, sizeof(*c));
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(given * sizeof(int));
+        msg->msg_controllen = std::min<size_t>(CMSG_SPACE(given * sizeof(int)), len);
+    }
+    if (given < files.size()) {
+        msg->msg_flags |= MSG_CTRUNC;
+    }
 }
 
 // The af_local end that @fd names, held in *@fr, or ENOTSOCK if @fd is open
@@ -213,7 +270,8 @@ int sendmsg_af_local(int fd, const struct msghdr* msg, int flags, ssize_t* bytes
     if (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL | MSG_MORE)) {
         return EOPNOTSUPP;
     }
-    if ((error = check_cmsgs(msg)) != 0) {
+    pipe_buffer::rights files;
+    if ((error = take_rights(msg, &files)) != 0) {
         return error;
     }
     if (!(f->f_flags & FWRITE)) {
@@ -224,7 +282,9 @@ int sendmsg_af_local(int fd, const struct msghdr* msg, int flags, ssize_t* bytes
         return error;
     }
     ssize_t total = u.uio_resid;
-    error = f->send->write(&u, is_nonblock(f) || (flags & MSG_DONTWAIT));
+    // Note that a sendmsg() with files and no data sends nothing, as on
+    // Linux for a stream socket.
+    error = f->send->write(&u, is_nonblock(f) || (flags & MSG_DONTWAIT), files);
     if (error && u.uio_resid == total) {
         return error;
     }
@@ -240,7 +300,9 @@ int recvmsg_af_local(int fd, struct msghdr* msg, int flags, ssize_t* bytes)
     if (error) {
         return error;
     }
-    // MSG_CMSG_CLOEXEC is accepted: OSv has no exec().
+    // MSG_CMSG_CLOEXEC is accepted and not applied: close-on-exec is a flag
+    // of the struct file, which the received descriptor shares with the
+    // sender's, and OSv has no exec() that would honour it.
     if (flags & ~(MSG_DONTWAIT | MSG_CMSG_CLOEXEC)) {
         return EOPNOTSUPP;
     }
@@ -249,16 +311,24 @@ int recvmsg_af_local(int fd, struct msghdr* msg, int flags, ssize_t* bytes)
         return error;
     }
     ssize_t total = u.uio_resid;
+    pipe_buffer::rights files;
+    // Note that a read of zero bytes returns at once, so a recvmsg() with no
+    // iovec space receives no file; Linux delivers the files queued with the
+    // next bytes even then.
     if (f->f_flags & FREAD) {
-        error = f->receive->read(&u, is_nonblock(f) || (flags & MSG_DONTWAIT));
+        error = f->receive->read(&u, is_nonblock(f) || (flags & MSG_DONTWAIT), &files);
         if (error) {
             return error;
         }
     }
     *bytes = total - u.uio_resid;
     msg->msg_namelen = 0;
-    msg->msg_controllen = 0;
     msg->msg_flags = 0;
+    if (files.empty()) {
+        msg->msg_controllen = 0;
+    } else {
+        give_rights(msg, files);
+    }
     return 0;
 }
 
