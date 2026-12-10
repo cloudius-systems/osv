@@ -643,6 +643,7 @@ ext_write(vnode_t *vp, uio_t *uio, int ioflag)
     ret = ext_internal_write(fs, &inode_ref._ref, uio->uio_offset, buf, uio->uio_resid, &write_count);
 
     uio->uio_resid -= write_count;
+    uio->uio_offset += write_count;
     free_contiguous_aligned(buf);
 
     vp->v_size = ext4_inode_get_size(&fs->sb, inode_ref._ref.inode);

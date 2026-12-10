@@ -94,7 +94,6 @@ int vfs_file::write(struct uio *uio, int flags)
 	struct vnode *vp = fp->f_dentry->d_vnode;
 	int ioflags = (fp->f_flags & O_NONBLOCK) ? IO_NONBLOCK : 0;
 	int error;
-	size_t count;
 	ssize_t bytes;
 
 	bytes = uio->uio_resid;
@@ -123,10 +122,18 @@ int vfs_file::write(struct uio *uio, int flags)
 	        uio->uio_offset = fp->f_offset;
 
 	error = write_file(vp, fp, uio, ioflags);
-	if (!error) {
-		count = bytes - uio->uio_resid;
-		if ((flags & FOF_OFFSET) == 0)
-			fp->f_offset += count;
+	if (!error && (flags & FOF_OFFSET) == 0) {
+		/*
+		 * With O_APPEND a filesystem writes at the end of the file, not
+		 * at f_offset, and leaves uio_offset after the data it wrote,
+		 * where the file offset must be, as on Linux. A device ignores
+		 * O_APPEND: uio_offset is where its write ended, or where it
+		 * started for a device that does not move it (/dev/null).
+		 */
+		if (ioflags & IO_APPEND)
+			fp->f_offset = uio->uio_offset;
+		else
+			fp->f_offset += bytes - uio->uio_resid;
 	}
 
 	vn_unlock(vp);

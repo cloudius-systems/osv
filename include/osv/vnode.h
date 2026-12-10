@@ -174,6 +174,10 @@ struct vnops {
 	vnop_open_t		vop_open;
 	vnop_close_t		vop_close;
 	vnop_read_t		vop_read;
+	/*
+	 * With IO_APPEND, a write must leave uio_offset after the data it
+	 * wrote: the VFS sets a non-positioned write's f_offset to it.
+	 */
 	vnop_write_t		vop_write;
 	vnop_seek_t		vop_seek;
 	vnop_ioctl_t		vop_ioctl;
@@ -223,11 +227,12 @@ struct vnops {
 	 * every open of the vnode. uio and ioflag (IO_APPEND, IO_SYNC) are as
 	 * for vop_write. It returns 0 or a positive errno. On success the VFS
 	 * advances a non-positioned write's shared f_offset by the bytes the
-	 * uio moved, so a short write counts only what was written; on error
-	 * f_offset is unchanged. vp is locked, except for a positioned write
-	 * to a VBLK vnode. Writes with no open file (writeback of a page
-	 * mapped from a vop_cache filesystem) still call vop_write, which
-	 * must remain valid.
+	 * uio moved, so a short write counts only what was written; with
+	 * IO_APPEND it sets f_offset to uio_offset, as for vop_write. On
+	 * error f_offset is unchanged. vp is
+	 * locked, except for a positioned write to a VBLK vnode. Writes with
+	 * no open file (writeback of a page mapped from a vop_cache
+	 * filesystem) still call vop_write, which must remain valid.
 	 */
 	vnop_write_file_t	vop_write_file;
 };
