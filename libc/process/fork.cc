@@ -98,6 +98,7 @@ struct process {
     std::atomic<unsigned> refs{2};   // fork()'s bookkeeping and g_as_process
     process *parent = nullptr;       // the forking process, referenced; nullptr: top level
     bool forked = false;             // under g_fd_lock: this process has forked
+    pid_t pid = 0;                   // the fork child's pid, which an exec'd program keeps
 };
 // How many live processes have forked.  While none has, a fork process's
 // close() skips the hand-over below without taking g_fd_lock.
@@ -589,6 +590,18 @@ bool exit_current_child(int status)
     pid_t me = current_pid();
     {
         SCOPE_LOCK(g_lock);
+        // A program a fork child exec'd runs on threads of its own, which
+        // carry the child's process.  exit() in its main thread ends that
+        // thread as a return from main() would, and the status is the
+        // child's.  NB: exit() in another of its threads still shuts OSv
+        // down: ending only that thread would let the program run on.
+        auto *t = sched::thread::current();
+        auto *proc = static_cast<process *>(t->fork_process());
+        auto *app = sched::thread::current_app();
+        if (proc && !g_children.count(me) && app &&
+                app->get_main_thread_id() == pid_t(t->id())) {
+            me = proc->pid;
+        }
         if (g_children.find(me) == g_children.end()) {
             return false;   // top-level app: exit() shuts OSv down as usual
         }
@@ -717,6 +730,7 @@ pid_t fork(void)
         proc = new fork::process();
         SCOPE_LOCK(fork::g_fd_lock);
         fork::g_as_process[child_as] = proc;
+        proc->pid = cpid;
         proc->parent = fork::current_process();
         if (proc->parent) {
             if (!proc->parent->forked) {
