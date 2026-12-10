@@ -133,6 +133,6 @@ else
   mv $syscall_tracepoints_file $target_dir/syscall_tracepoints.cc && echo "  GEN ${target_dir%/}/syscall_tracepoints.cc"
 fi
 
-if [ "$syscall_list_file" != "" ]; then
-  rm "$syscall_list_file"
+if [ "$syscalls_list_file" != "" ]; then
+  rm "$syscalls_list_file"
 fi
