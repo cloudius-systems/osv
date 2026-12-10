@@ -143,6 +143,125 @@ int socketpair_af_local(int type, int proto, int sv[2])
     }
 }
 
+// Make a uio over @msg's iovecs for pipe_buffer, which only reads the
+// iovecs themselves, or fail with the errno Linux gives for a bad msghdr.
+static int msg_uio(const struct msghdr* msg, uio_rw rw, uio* u)
+{
+    if ((unsigned)msg->msg_iovlen > UIO_MAXIOV) {
+        return EMSGSIZE;
+    }
+    ssize_t total = 0;
+    for (int i = 0; i < (int)msg->msg_iovlen; i++) {
+        if (msg->msg_iov[i].iov_len > (size_t)(IOSIZE_MAX - total)) {
+            return EINVAL;
+        }
+        total += msg->msg_iov[i].iov_len;
+    }
+    u->uio_iov = msg->msg_iov;
+    u->uio_iovcnt = msg->msg_iovlen;
+    u->uio_offset = 0;
+    u->uio_resid = total;
+    u->uio_rw = rw;
+    return 0;
+}
+
+// Check the control messages of a sendmsg(): a malformed one fails with
+// EINVAL, as on Linux, and any other with EOPNOTSUPP, since none is carried.
+// A buffer too short for one header holds none.
+static int check_cmsgs(const struct msghdr* msg)
+{
+    const char* base = static_cast<const char*>(msg->msg_control);
+    size_t len = msg->msg_controllen;
+    if (!base || len < sizeof(struct cmsghdr)) {
+        return 0;
+    }
+    // The same walk as Linux's for_each_cmsghdr() and CMSG_OK().
+    for (size_t off = 0; off + sizeof(struct cmsghdr) <= len; ) {
+        auto c = reinterpret_cast<const struct cmsghdr*>(base + off);
+        if (c->cmsg_len < sizeof(struct cmsghdr) || c->cmsg_len > len - off) {
+            return EINVAL;
+        }
+        off += CMSG_ALIGN(c->cmsg_len);
+    }
+    return EOPNOTSUPP;
+}
+
+// The af_local end that @fd names, held in *@fr, or ENOTSOCK if @fd is open
+// but not an af_local file (the caller then tries the BSD sockets).
+static int af_local_from_fd(int fd, fileref* fr, af_local** f)
+{
+    *fr = fileref_from_fd(fd);
+    if (!*fr) {
+        return EBADF;
+    }
+    *f = dynamic_cast<af_local*>(fr->get());
+    return *f ? 0 : ENOTSOCK;
+}
+
+int sendmsg_af_local(int fd, const struct msghdr* msg, int flags, ssize_t* bytes)
+{
+    fileref fr;
+    af_local* f;
+    int error = af_local_from_fd(fd, &fr, &f);
+    if (error) {
+        return error;
+    }
+    // A socketpair end is connected and has no other address.
+    if (msg->msg_name && msg->msg_namelen) {
+        return EISCONN;
+    }
+    if (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL | MSG_MORE)) {
+        return EOPNOTSUPP;
+    }
+    if ((error = check_cmsgs(msg)) != 0) {
+        return error;
+    }
+    if (!(f->f_flags & FWRITE)) {
+        return EPIPE;
+    }
+    uio u;
+    if ((error = msg_uio(msg, UIO_WRITE, &u)) != 0) {
+        return error;
+    }
+    ssize_t total = u.uio_resid;
+    error = f->send->write(&u, is_nonblock(f) || (flags & MSG_DONTWAIT));
+    if (error && u.uio_resid == total) {
+        return error;
+    }
+    *bytes = total - u.uio_resid;
+    return 0;
+}
+
+int recvmsg_af_local(int fd, struct msghdr* msg, int flags, ssize_t* bytes)
+{
+    fileref fr;
+    af_local* f;
+    int error = af_local_from_fd(fd, &fr, &f);
+    if (error) {
+        return error;
+    }
+    // MSG_CMSG_CLOEXEC is accepted: OSv has no exec().
+    if (flags & ~(MSG_DONTWAIT | MSG_CMSG_CLOEXEC)) {
+        return EOPNOTSUPP;
+    }
+    uio u;
+    if ((error = msg_uio(msg, UIO_READ, &u)) != 0) {
+        return error;
+    }
+    ssize_t total = u.uio_resid;
+    if (f->f_flags & FREAD) {
+        error = f->receive->read(&u, is_nonblock(f) || (flags & MSG_DONTWAIT));
+        if (error) {
+            return error;
+        }
+    }
+    *bytes = total - u.uio_resid;
+    msg->msg_namelen = 0;
+    msg->msg_controllen = 0;
+    msg->msg_flags = 0;
+    return 0;
+}
+
 int shutdown_af_local(int fd, int how) {
     fileref fr(fileref_from_fd(fd));
     if (!fr) {
