@@ -26,6 +26,7 @@
 #include <osv/sched.hh>
 #include <osv/trace.hh>
 #include <osv/net_trace.hh>
+#include <osv/net_channel.hh>
 
 #include <osv/device.h>
 #include <osv/ioctl.h>
@@ -649,7 +650,7 @@ void net::deliver(mbuf** pkts, unsigned n)
     net_channel_wake_batch batch;
     osv::rcu_read_lock.lock();
     for (unsigned i = 0; i < n; i++) {
-        if (_ifn->if_classifier.post_packet(pkts[i], batch)) {
+        if (_ifn->if_classifier->post_packet(pkts[i], batch)) {
             continue;
         }
         batch.flush();
