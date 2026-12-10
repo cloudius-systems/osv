@@ -158,6 +158,10 @@ bool is_page_fault_write(unsigned int esr) {
     // reports WnR (bit 6), though only DC IVAC needs write permission.  So
     // its translation or access flag fault is a read; an instruction that
     // needs write permission then takes a permission fault, a write.
+    // Linux's is_write_abort() treats every cache maintenance abort as a
+    // read: EL0 cannot execute DC IVAC, and the kernel never issues it where
+    // it could fault.  An OSv application runs at EL1, where DC IVAC is
+    // allowed, so a cache maintenance permission fault stays a write here.
     bool cache_maintenance = esr & 0x100;
     bool permission_fault = (esr & 0x3c) == 0x0c;
     return !cache_maintenance || permission_fault;
