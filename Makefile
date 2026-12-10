@@ -195,10 +195,17 @@ $(out)/tools/mkfs/mkfs.o: CXXFLAGS += -DCONF_ZFS_OPENZFS
 endif
 
 ifneq ($(MAKECMDGOALS),menuconfig)
-# Include the kernel configuration file if present, otherwise generate a default one
+# Generate the default kernel configuration if missing, and otherwise bring it
+# up to date with conf/ and .config, as scripts/build does: an option added to
+# conf/kconfig after the build directory was configured needs its value in
+# kernel_conf.mk and its kernel_config_*.h header.  conf/Makefile regenerates
+# only what is out of date.
 ifeq (,$(wildcard $(out)/gen/config/kernel_conf.mk))
     $(info Generating default kernel configuration file)
-    $(shell make -f conf/Makefile -j1 config 1>/dev/null)
+endif
+$(shell make -f conf/Makefile -j1 mode=$(mode) arch=$(arch) config 1>/dev/null)
+ifneq ($(filter-out 0,$(.SHELLSTATUS)),)
+    $(error Generating the kernel configuration failed: make -f conf/Makefile config)
 endif
 include $(out)/gen/config/kernel_conf.mk
 endif
