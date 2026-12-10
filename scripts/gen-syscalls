@@ -62,7 +62,7 @@ then
   rm -f "$syscalls_list_file"
   exit 0
 else
-  mv $syscalls_header $target_dir/syscalls_config.h
+  mv $syscalls_header $target_dir/syscalls_config.h && echo "  GEN ${target_dir%/}/syscalls_config.h"
 fi
 
 # Filter syscalls implementation
@@ -96,7 +96,7 @@ if cmp -s $syscalls_impl_file $target_dir/syscalls.cc
 then
   rm $syscalls_impl_file
 else
-  mv $syscalls_impl_file $target_dir/syscalls.cc
+  mv $syscalls_impl_file $target_dir/syscalls.cc && echo "  GEN ${target_dir%/}/syscalls.cc"
 fi
 
 # Filter tracepoints
@@ -130,7 +130,7 @@ if cmp -s $syscall_tracepoints_file $target_dir/syscall_tracepoints.cc
 then
   rm $syscall_tracepoints_file
 else
-  mv $syscall_tracepoints_file $target_dir/syscall_tracepoints.cc
+  mv $syscall_tracepoints_file $target_dir/syscall_tracepoints.cc && echo "  GEN ${target_dir%/}/syscall_tracepoints.cc"
 fi
 
 if [ "$syscall_list_file" != "" ]; then
