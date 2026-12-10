@@ -79,6 +79,34 @@ int main(int argc, char **argv)
     getcwd(buf, sizeof(buf));
     expect(strcmp(buf, "/" SUBDIR "/tst-chdir"), 0);
     expect(chdir("/"), 0);
+    // getcwd() never ends in "/" except for the root, however chdir() was
+    // given the directory.
+    expect(chdir("/" SUBDIR "/tst-chdir/"), 0);
+    expect(getcwd(buf, sizeof(buf)), buf);
+    expect(strcmp(buf, "/" SUBDIR "/tst-chdir"), 0);
+    expect(chdir("/" SUBDIR), 0);
+    expect(chdir("tst-chdir/."), 0);
+    expect(getcwd(buf, sizeof(buf)), buf);
+    expect(strcmp(buf, "/" SUBDIR "/tst-chdir"), 0);
+    expect(chdir("//"), 0);
+    expect(getcwd(buf, sizeof(buf)), buf);
+    expect(strcmp(buf, "/"), 0);
+
+#if !defined(READ_ONLY_FS)
+    // getcwd() of a working directory that was removed fails with ENOENT,
+    // and chdir() out of it works again.
+    expect(mkdir("/tmp/tst-chdir/gone", 0777), 0);
+    expect(chdir("/tmp/tst-chdir/gone"), 0);
+    expect(rmdir("/tmp/tst-chdir/gone"), 0);
+    expect(getcwd(buf, sizeof(buf)), (char*)nullptr);
+    expect(errno, ENOENT);
+    expect(getcwd(nullptr, 0), (char*)nullptr);
+    expect(errno, ENOENT);
+    expect(chdir("/tmp/tst-chdir"), 0);
+    expect(getcwd(buf, sizeof(buf)), buf);
+    expect(strcmp(buf, "/tmp/tst-chdir"), 0);
+    expect(chdir("/"), 0);
+#endif
 
 #if defined(READ_ONLY_FS)
     expect_errno(rmdir("/rofs/tst-chdir"), ENOTEMPTY);

@@ -1309,6 +1309,14 @@ int chdir(const char *pathname)
         goto out_errno;
     }
 
+    {
+        // As on Linux, the cwd ends in "/" only when it is the root.
+        // task_conv() keeps a trailing "/" (lookups need it), so drop it here.
+        size_t n = strlen(path);
+        while (n > 1 && path[n - 1] == '/') {
+            path[--n] = '\0';
+        }
+    }
     replace_cwd(t, fp, [&]() { strlcpy(t->t_cwd, path, sizeof(t->t_cwd)); return 0; });
 
     trace_vfs_chdir_ret();
@@ -1726,6 +1734,19 @@ char *getcwd(char *path, size_t size)
     struct task *t = main_task;
     int len = strlen(t->t_cwd) + 1;
     int error;
+
+    // As on Linux, a working directory that rmdir() or rename() removed
+    // has no path.
+    if (t->t_cwdfp && t->t_cwdfp->f_dentry) {
+        struct vnode *vp = t->t_cwdfp->f_dentry->d_vnode;
+        vn_lock(vp);
+        bool removed = vp->v_flags & VDEAD;
+        vn_unlock(vp);
+        if (removed) {
+            error = ENOENT;
+            goto out_errno;
+        }
+    }
 
     if (!path) {
         if (!size)
