@@ -981,20 +981,26 @@ nd6_na_input(struct mbuf *m, int off, int icmp6len)
 			 * update the Destination Cache entries.
 			 */
 			struct nd_defrouter *dr;
-			struct in6_addr *in6;
+			struct in6_addr in6;
+			struct ifnet *nd6_ifp;
 
-			in6 = &L3_ADDR_SIN6(ln)->sin6_addr;
+			in6 = L3_ADDR_SIN6(ln)->sin6_addr;
+			nd6_ifp = ln->lle_tbl->llt_ifp;
+			ln->ln_router = 0;
 
 			/*
-			 * Lock to protect the default router list.
-			 * XXX: this might be unnecessary, since this function
-			 * is only called under the network software interrupt
-			 * context.  However, we keep it just for safety.
+			 * The default router list is under nd6_mtx, which
+			 * comes before the llentry locks: drop the entry's
+			 * lock for the router update, holding a reference so
+			 * that the entry stays allocated.
 			 */
-			dr = defrouter_lookup(in6, ln->lle_tbl->llt_ifp);
+			LLE_ADDREF(ln);
+			LLE_WUNLOCK(ln);
+			ND6_LOCK();
+			dr = defrouter_lookup(&in6, nd6_ifp);
 			if (dr)
 				defrtrlist_del(dr);
-			else if (ND_IFINFO(ln->lle_tbl->llt_ifp)->flags &
+			else if (ND_IFINFO(nd6_ifp)->flags &
 			    ND6_IFF_ACCEPT_RTADV) {
 				/*
 				 * Even if the neighbor is not in the default
@@ -1005,6 +1011,14 @@ nd6_na_input(struct mbuf *m, int off, int icmp6len)
 				 */
 				rt6_flush(IP6_HDR_FIELD_ADDR(ip6, ip6_src, in6_addr), ifp);
 			}
+			ND6_UNLOCK();
+			LLE_WLOCK(ln);
+			if ((ln->la_flags & LLE_LINKED) == 0) {
+				/* Freed from its table meanwhile. */
+				LLE_FREE_LOCKED(ln);
+				goto freeit;
+			}
+			LLE_REMREF(ln);
 		}
 		ln->ln_router = is_router;
 	}

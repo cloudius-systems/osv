@@ -64,17 +64,19 @@ identifier, one IA_NA, and the DNS servers option.  It has these limits:
 - It has no INFORMATION-REQUEST (stateless DHCPv6), so on a network that
   sets only the Other-configuration flag it does not learn DNS servers.
 
+## Locking
+
+FreeBSD 9.0 serializes neighbor discovery with the Giant lock and splnet(),
+and in OSv splnet() does nothing.  OSv puts the default router list, the
+prefix list and the state hanging off them under one mutex, nd6_mtx
+(bsd/sys/netinet6/nd6.h), which the timer, Router Advertisement processing,
+address configuration, interface detach, and the ioctl and sysctl readers
+take.  nd6.h gives the lock order.  The Duplicate Address Detection queue in
+nd6_nbr.cc is not under it, and is still unlocked.
+
 ## Known limitations
 
-1. The neighbor discovery (NDP) code is not thread safe.  FreeBSD 9.0
-   serializes it with the Giant lock and splnet(), and in OSv splnet() does
-   nothing.  The nd6_timer() callout walks the default router list, the
-   prefix list, and the interface address list while Router Advertisement
-   processing on the network thread adds and removes entries in the same
-   lists.  This is the reason IPv6 is off by default.  FreeBSD 11 fixed it,
-   but a back port reaches well beyond netinet6.
-
-2. IPv6 link-layer cache entries can expire and cause extra neighbor
+1. IPv6 link-layer cache entries can expire and cause extra neighbor
    solicitations.  TCP keeps its entries alive with ND6_HINT(); UDP and raw
    IPv6 do not.
 

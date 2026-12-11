@@ -19,6 +19,5 @@ conf_sched_wake_pull=0
 # the built-in C and C.UTF-8 locales.
 conf_locale=0
 
-# IPv6 (the FreeBSD netinet6 stack).  Off by default: its neighbor discovery
-# code is not yet thread safe (see documentation/ipv6.md).
+# IPv6 (the FreeBSD netinet6 stack).  Off by default (see documentation/ipv6.md).
 conf_networking_ipv6=0

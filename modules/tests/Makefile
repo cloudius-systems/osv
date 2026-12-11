@@ -258,6 +258,7 @@ internal-api-tests += tst-namespace-reuse.so
 tests += misc-idle-spin.so
 internal-api-tests += misc-idle-spin.so
 tests += tst-uid.so
+tests += tst-ipv6-nd6-race.so
 
 ifeq ($(arch),aarch64)
 tests += tst-aarch64-dc-cvau.so

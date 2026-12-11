@@ -15,8 +15,7 @@ config networking_ipv6
   def_bool $(shell,grep -q ^conf_networking_ipv6=1 conf/base.mk && echo y || echo n)
   help
     The FreeBSD 9 netinet6 stack: IPv6 sockets, static addresses with --ip,
-    and router discovery.  Its neighbor discovery lists are not yet locked,
-    so this is off by default; see documentation/ipv6.md.
+    and router discovery.  Off by default; see documentation/ipv6.md.
 
 config networking_dhcp6
   prompt "Include the DHCPv6 client"

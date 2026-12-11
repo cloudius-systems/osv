@@ -350,6 +350,25 @@ VNET_DECLARE(int, nd6_onlink_ns_rfc4861);
 VNET_DECLARE(struct callout, nd6_timer_ch);
 #define	V_nd6_timer_ch			VNET(nd6_timer_ch)
 
+/*
+ * nd6_mtx serializes the default router list (V_nd_defrouter), the prefix
+ * list (V_nd_prefix) and the prefix and router state hanging off them
+ * between nd6_timer(), Router Advertisement processing, interface detach,
+ * address configuration and the ioctl and sysctl readers.  It is an OSv
+ * mutex: holders may sleep, and a holder may take it again (the helpers in
+ * nd6_rtr.cc take it themselves and are also called with it held).
+ *
+ * Lock order: nd6_mtx, then IF_ADDR_LOCK, in6_ifaddr_lock, IF_AFDATA_LOCK,
+ * the llentry locks, and the routing table locks.  nd6_free() and
+ * nd6_na_input() drop the llentry lock before they take nd6_mtx;
+ * nd6_rtrequest(), called with the routing table locks held, only tries it.
+ */
+extern struct mtx nd6_mtx;
+#define	ND6_LOCK()		mtx_lock(&nd6_mtx)
+#define	ND6_TRYLOCK()		mtx_trylock(&nd6_mtx)
+#define	ND6_UNLOCK()		mtx_unlock(&nd6_mtx)
+#define	ND6_LOCK_ASSERT()	mtx_assert(&nd6_mtx, MA_OWNED)
+
 /* nd6_rtr.c */
 VNET_DECLARE(int, nd6_defifindex);
 VNET_DECLARE(int, ip6_desync_factor);	/* seconds */

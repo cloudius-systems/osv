@@ -259,6 +259,7 @@ nd6_ra_input(struct mbuf *m, int off, int icmp6len)
 		goto freeit;
 	}
 
+	ND6_LOCK();
     {
 	struct nd_defrouter dr0;
 	u_int32_t advreachable = nd_ra->nd_ra_reachable;
@@ -423,6 +424,7 @@ nd6_ra_input(struct mbuf *m, int off, int icmp6len)
 		    "nd6_ra_input: lladdrlen mismatch for %s "
 		    "(if %d, RA packet %d)\n", ip6_sprintf(ip6bufs, &saddr6),
 		    ifp->if_addrlen, lladdrlen - 2));
+		ND6_UNLOCK();
 		goto bad;
 	}
 
@@ -435,6 +437,7 @@ nd6_ra_input(struct mbuf *m, int off, int icmp6len)
 	 * detection of adveritsed prefixes.
 	 */
 	pfxlist_onlink_check();
+	ND6_UNLOCK();
     }
 
  freeit:
@@ -483,7 +486,6 @@ defrouter_addreq(struct nd_defrouter *new_router)
 {
 	struct bsd_sockaddr_in6 def, mask, gate;
 	struct rtentry *newrt = NULL;
-	int s;
 	int error;
 
 	bzero(&def, sizeof(def));
@@ -495,7 +497,7 @@ defrouter_addreq(struct nd_defrouter *new_router)
 	def.sin6_family = gate.sin6_family = AF_INET6;
 	gate.sin6_addr = new_router->rtaddr;
 
-	s = splnet();
+	ND6_LOCK();
 	error = in6_rtrequest(RTM_ADD, (struct bsd_sockaddr *)&def,
 	    (struct bsd_sockaddr *)&gate, (struct bsd_sockaddr *)&mask,
 	    RTF_GATEWAY, &newrt, RT_DEFAULT_FIB);
@@ -505,7 +507,7 @@ defrouter_addreq(struct nd_defrouter *new_router)
 	}
 	if (error == 0)
 		new_router->installed = 1;
-	splx(s);
+	ND6_UNLOCK();
 	return;
 }
 
@@ -514,6 +516,7 @@ defrouter_lookup(struct in6_addr *addr, struct ifnet *ifp)
 {
 	struct nd_defrouter *dr;
 
+	ND6_LOCK_ASSERT();
 	TAILQ_FOREACH(dr, &V_nd_defrouter, dr_entry) {
 		if (dr->ifp == ifp && IN6_ARE_ADDR_EQUAL(addr, &dr->rtaddr))
 			return (dr);
@@ -561,6 +564,7 @@ defrouter_reset(void)
 {
 	struct nd_defrouter *dr;
 
+	ND6_LOCK_ASSERT();
 	TAILQ_FOREACH(dr, &V_nd_defrouter, dr_entry)
 		defrouter_delreq(dr);
 
@@ -576,6 +580,7 @@ defrtrlist_del(struct nd_defrouter *dr)
 	struct nd_defrouter *deldr = NULL;
 	struct nd_prefix *pr;
 
+	ND6_LOCK_ASSERT();
 	/*
 	 * Flush all the routing table entries that use the router
 	 * as a next hop.
@@ -634,7 +639,7 @@ defrtrlist_del(struct nd_defrouter *dr)
 void
 defrouter_select(void)
 {
-	int s = splnet();
+	ND6_LOCK();
 	struct nd_defrouter *dr, *selected_dr = NULL, *installed_dr = NULL;
 	struct llentry *ln = NULL;
 
@@ -643,7 +648,7 @@ defrouter_select(void)
 	 * If default router list is empty, there's nothing to be done.
 	 */
 	if (TAILQ_EMPTY(&V_nd_defrouter)) {
-		splx(s);
+		ND6_UNLOCK();
 		return;
 	}
 
@@ -709,7 +714,7 @@ defrouter_select(void)
 		defrouter_addreq(selected_dr);
 	}
 
-	splx(s);
+	ND6_UNLOCK();
 	return;
 }
 
@@ -744,7 +749,7 @@ static struct nd_defrouter *
 defrtrlist_update(struct nd_defrouter *rtr)
 {
 	struct nd_defrouter *dr, *n;
-	int s = splnet();
+	ND6_LOCK();
 
 	if ((dr = defrouter_lookup(&rtr->rtaddr, rtr->ifp)) != NULL) {
 		/* entry exists */
@@ -765,7 +770,7 @@ defrtrlist_update(struct nd_defrouter *rtr)
 			 * router is still installed in the kernel.
 			 */
 			if (dr->installed && rtpref(rtr) == oldpref) {
-				splx(s);
+				ND6_UNLOCK();
 				return (dr);
 			}
 
@@ -782,19 +787,19 @@ defrtrlist_update(struct nd_defrouter *rtr)
 			n = dr;
 			goto insert;
 		}
-		splx(s);
+		ND6_UNLOCK();
 		return (dr);
 	}
 
 	/* entry does not exist */
 	if (rtr->rtlifetime == 0) {
-		splx(s);
+		ND6_UNLOCK();
 		return (NULL);
 	}
 
 	n = (struct nd_defrouter *)malloc(sizeof(*n));
 	if (n == NULL) {
-		splx(s);
+		ND6_UNLOCK();
 		return (NULL);
 	}
 	bzero(n, sizeof(*n));
@@ -820,7 +825,7 @@ insert:
 
 	defrouter_select();
 
-	splx(s);
+	ND6_UNLOCK();
 
 	return (n);
 }
@@ -830,6 +835,7 @@ pfxrtr_lookup(struct nd_prefix *pr, struct nd_defrouter *dr)
 {
 	struct nd_pfxrouter *search;
 
+	ND6_LOCK_ASSERT();
 	LIST_FOREACH(search, &pr->ndpr_advrtrs, pfr_entry) {
 		if (search->router == dr)
 			break;
@@ -866,6 +872,7 @@ nd6_prefix_lookup(struct nd_prefixctl *key)
 {
 	struct nd_prefix *search;
 
+	ND6_LOCK_ASSERT();
 	LIST_FOREACH(search, &V_nd_prefix, ndpr_entry) {
 		if (key->ndpr_ifp == search->ndpr_ifp &&
 		    key->ndpr_plen == search->ndpr_plen &&
@@ -884,7 +891,7 @@ nd6_prelist_add(struct nd_prefixctl *pr, struct nd_defrouter *dr,
 {
 	struct nd_prefix *prefix = NULL;
 	int error = 0;
-	int i, s;
+	int i;
 	char ip6buf[INET6_ADDRSTRLEN];
 
 	prefix = (struct nd_prefix *)malloc(sizeof(*prefix));
@@ -915,10 +922,9 @@ nd6_prelist_add(struct nd_prefixctl *pr, struct nd_defrouter *dr,
 		prefix->ndpr_prefix.sin6_addr.s6_addr32[i] &=
 		    prefix->ndpr_mask.s6_addr32[i];
 
-	s = splnet();
+	ND6_LOCK();
 	/* link ndpr_entry to nd_prefix list */
 	LIST_INSERT_HEAD(&V_nd_prefix, prefix, ndpr_entry);
-	splx(s);
 
 	/* ND_OPT_PI_FLAG_ONLINK processing */
 	if (prefix->ndpr_raf_onlink) {
@@ -935,6 +941,7 @@ nd6_prelist_add(struct nd_prefixctl *pr, struct nd_defrouter *dr,
 
 	if (dr)
 		pfxrtr_add(prefix, dr);
+	ND6_UNLOCK();
 
 	return 0;
 }
@@ -943,9 +950,10 @@ void
 prelist_remove(struct nd_prefix *pr)
 {
 	struct nd_pfxrouter *pfr, *next;
-	int e, s;
+	int e;
 	char ip6buf[INET6_ADDRSTRLEN];
 
+	ND6_LOCK_ASSERT();
 	/* make sure to invalidate the prefix until it is really freed. */
 	pr->ndpr_vltime = 0;
 	pr->ndpr_pltime = 0;
@@ -968,8 +976,6 @@ prelist_remove(struct nd_prefix *pr)
 	if (pr->ndpr_refcnt > 0)
 		return;		/* notice here? */
 
-	s = splnet();
-
 	/* unlink ndpr_entry from nd_prefix list */
 	LIST_REMOVE(pr, ndpr_entry);
 
@@ -977,7 +983,6 @@ prelist_remove(struct nd_prefix *pr)
 	LIST_FOREACH_SAFE(pfr, &pr->ndpr_advrtrs, pfr_entry, next) {
 		free(pfr);
 	}
-	splx(s);
 
 	free(pr);
 
@@ -996,7 +1001,7 @@ prelist_update(struct nd_prefixctl *ctl, struct nd_defrouter *dr,
 	struct bsd_ifaddr *ifa;
 	struct ifnet *ifp = ctl->ndpr_ifp;
 	struct nd_prefix *pr;
-	int s = splnet();
+	ND6_LOCK();
 	int error = 0;
 	int newprefix = 0;
 	int auth;
@@ -1326,7 +1331,7 @@ prelist_update(struct nd_prefixctl *ctl, struct nd_defrouter *dr,
 	}
 
  end:
-	splx(s);
+	ND6_UNLOCK();
 	return error;
 }
 
@@ -1377,6 +1382,7 @@ pfxlist_onlink_check()
 	struct nd_defrouter *dr;
 	struct nd_pfxrouter *pfxrtr = NULL;
 
+	ND6_LOCK();
 	/*
 	 * Check if there is a prefix that has a reachable advertising
 	 * router.
@@ -1555,6 +1561,7 @@ pfxlist_onlink_check()
 			}
 		}
 	}
+	ND6_UNLOCK();
 }
 
 static int
@@ -1644,6 +1651,8 @@ nd6_prefix_onlink(struct nd_prefix *pr)
 	int error = 0;
 	char ip6buf[INET6_ADDRSTRLEN];
 
+	ND6_LOCK_ASSERT();
+
 	/* sanity check */
 	if ((pr->ndpr_stateflags & NDPRF_ONLINK) != 0) {
 		nd6log((LOG_ERR,
@@ -1724,6 +1733,8 @@ nd6_prefix_offlink(struct nd_prefix *pr)
 	struct rtentry *rt;
 	char ip6buf[INET6_ADDRSTRLEN];
 	int fibnum, a_failure;
+
+	ND6_LOCK_ASSERT();
 
 	/* sanity check */
 	if ((pr->ndpr_stateflags & NDPRF_ONLINK) == 0) {
