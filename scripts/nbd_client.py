@@ -24,13 +24,17 @@ class nbd_client(object):
     FLAG_HAS_FLAGS = (1 << 0)
     FLAG_SEND_FLUSH = (1 << 2)
 
-    def __init__(self, hostname, port=10809):
+    def __init__(self, hostname=None, port=10809, socket_path=None):
         self._flushed = True
         self._closed = True
         self._is_read = False
         self._handle = 0
         self._length = 0
-        self._s = socket.create_connection((hostname, port))
+        if socket_path:
+            self._s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._s.connect(socket_path)
+        else:
+            self._s = socket.create_connection((hostname, port))
         self._closed = False
         self._handshake()
 

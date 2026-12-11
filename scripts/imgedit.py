@@ -3,10 +3,10 @@
 import sys, struct
 import os
 import subprocess
+import tempfile
 import time
 
 from nbd_client import nbd_client
-from random import randint
 
 _devnull = open('/dev/null', 'w')
 
@@ -67,12 +67,16 @@ class nbd_file(object):
         self._offset = 0
         self._buf = None
         self._closed = True
-        nbd_port = randint(10809, 20809)
-        self._process = subprocess.Popen(["qemu-nbd", "-b", "127.0.0.1", "-p", str(nbd_port)] + fileformat + [filename], shell=False, stdout=_devnull)
+        # qemu-nbd listens on a socket in a private directory: with a TCP
+        # port, two concurrent runs could pick the same port, and one of them
+        # would then edit the other's image.
+        self._socket_dir = tempfile.TemporaryDirectory(prefix='osv-imgedit-')
+        nbd_socket = os.path.join(self._socket_dir.name, 'nbd')
+        self._process = subprocess.Popen(["qemu-nbd", "-k", nbd_socket] + fileformat + [filename], shell=False, stdout=_devnull)
         # wait for qemu-nbd to start: this thing doesn't tell anything on stdout
         while True:
             try:
-                self._client = nbd_client("127.0.0.1", nbd_port)
+                self._client = nbd_client(socket_path=nbd_socket)
                 break
             except:
                 if self._process.poll() != None:
@@ -97,6 +101,7 @@ class nbd_file(object):
         # wait for server to exit
         if self._process.wait():
             raise Exception('Qemu terminated with exit code %d' % self._process.returncode)
+        self._socket_dir.cleanup()
         self._closed = True
 
     def seek(self, offset):
