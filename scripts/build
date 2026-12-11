@@ -36,7 +36,9 @@ usage() {
 	                                 it is kept in the build directory's .config, as with make menuconfig
 	  <module_makefile_arg>=<value>  Pass value of module_makefile_arg to an app/module makefile
 	                                 (can be used to customize specific app/module build process)
-	  -j<N>                          Set number of parallel jobs for make
+	  -j<N>                          Set number of parallel jobs for make, and with
+	                                 check, of tests run at once (-j alone: as many
+	                                 as the host's CPUs and memory allow)
 	  --append-manifest              Append build/<mode>/append.manifest to usr.manifest
 	  --create-disk                  Instead of usr.img create kernel-less disk.img
 	  --create-zfs-disk              Create extra empty disk with ZFS filesystem
@@ -52,6 +54,8 @@ usage() {
 	                                                     # Create manifest for 'ls' executable
 
 	  ./script/build check                               # Create test image and run all tests in it
+
+	  ./script/build -j8 check                           # The same, building and running 8 tests at once
 
 	  ./script/build clean                               # Clean the build tree
 	EOF
@@ -484,6 +488,7 @@ do
 	case $i in
 	check)	set -x
 		cd "$SRC"
-		exec ./scripts/test.py
+		# "-j-" (-j without a number) becomes test.py's "-j".
+		exec ./scripts/test.py ${j_arg/#-j-/-j}
 	esac
 done

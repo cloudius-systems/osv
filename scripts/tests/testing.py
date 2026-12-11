@@ -9,6 +9,25 @@ import socket
 tests = []
 _verbose_output = False
 
+# test.py -j runs several tests at once, each in a thread of its own with a
+# directory of its own (set_test_dir()).  The guests of such a test boot a
+# copy-on-write overlay of the test image in that directory instead of the
+# image itself (run.py --overlay), so they don't write the command line of one
+# test into the image another test is booting; the guests of one test share
+# the overlay, as they share the image when tests run one by one.  The guests
+# also get their own QEMU monitor socket and no VNC server, so they don't
+# compete for its fixed name and port, and no gdb server unless they are held
+# for a debugger (hold_with_poweroff, which tracing_smoke_test uses with gdb).
+# Their standard input isn't the terminal, so they don't race to save and
+# restore its settings (run.py's stty and QEMU's stdio do that).
+_per_thread = threading.local()
+
+def set_test_dir(test_dir):
+    _per_thread.test_dir = test_dir
+
+def _test_dir():
+    return getattr(_per_thread, 'test_dir', None)
+
 osv_base = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..')
 
 class TestFailed(Exception):
@@ -97,6 +116,8 @@ class SupervisedProcess:
     def __init__(self, args, show_output=False, show_output_on_error=True, scan_for_failed_to_load_object_error=True, pipe_stdin=False):
         if pipe_stdin:
             self.process = subprocess.Popen(args, stdout=subprocess.PIPE, stdin=subprocess.PIPE)
+        elif _test_dir():
+            self.process = subprocess.Popen(args, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
         else:
             self.process = subprocess.Popen(args, stdout=subprocess.PIPE)
         self.pipe_stdin = pipe_stdin
@@ -109,6 +130,8 @@ class SupervisedProcess:
         self.scan_for_failed_to_load_object_error = scan_for_failed_to_load_object_error
         self.osv_started = False
 
+        # With test.py -j, keep the guest's output with its test's output.
+        self.output_buffer = sys.stdout.current_buffer() if hasattr(sys.stdout, 'current_buffer') else None
         self.output_collector_thread = threading.Thread(target=self._output_collector)
         self.line_with_err = ""
         self.output_collector_thread.start()
@@ -123,6 +146,9 @@ class SupervisedProcess:
                 self.show_output = True
 
     def _output_collector(self):
+        if self.output_buffer is not None:
+            sys.stdout.use_buffer(self.output_buffer)
+
         def append_line(line):
             self.cv.acquire()
 
@@ -252,7 +278,14 @@ class Guest(SupervisedProcess):
             if hold_with_poweroff:
                 args.append('-H')
 
-            self.monitor_socket = 'qemu-monitor'
+            test_dir = _test_dir()
+            if test_dir:
+                self.monitor_socket = os.path.join(test_dir, 'qemu-monitor')
+                args.extend(['--overlay', os.path.join(test_dir, 'disk.qcow2'), '--vnc', 'none'])
+                if not hold_with_poweroff:
+                    args.append('--nogdb')
+            else:
+                self.monitor_socket = 'qemu-monitor'
             args.extend(['--pass-args=-monitor unix:%s,server,nowait' % self.monitor_socket])
 
             for rule in forward:

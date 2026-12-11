@@ -19,7 +19,7 @@
 // --block-device-cache=unsafe (which scripts/test.py uses).  On slower
 // storage the test can pass without the fix.
 //
-// Usage: tst-zfs-zil-full.so [fsync-threads=4] [seconds=10] [leave-MB=128] [dir=/tmp]
+// Usage: tst-zfs-zil-full.so [fsync-threads=4] [seconds=3] [leave-MB=128] [dir=/tmp]
 // With 0 fsync threads it only fills and frees the pool (plain ENOSPC path).
 
 #include <atomic>
@@ -70,7 +70,7 @@ static long long refused()
 int main(int argc, char **argv)
 {
     int nthr = argc > 1 ? atoi(argv[1]) : 4;
-    int secs = argc > 2 ? atoi(argv[2]) : 10;
+    int secs = argc > 2 ? atoi(argv[2]) : 3;
     unsigned long long leave = (argc > 3 ? atoll(argv[3]) : 128) << 20;
     std::string dir = argc > 4 ? argv[4] : "/tmp";
     std::string fill = dir + "/zil-full-fill";

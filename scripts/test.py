@@ -6,6 +6,9 @@ import time
 import sys
 import os
 import tempfile
+import threading
+import traceback
+import concurrent.futures
 
 import tests.test_blk as test_blk
 import tests.test_net as test_net
@@ -178,12 +181,130 @@ def run_tests_in_single_instance():
         exit(1)
 
 def run(tests):
+    if cmdargs.jobs > 1:
+        run_in_parallel(sorted(tests, key=attrgetter('name')))
+        return
     for test in sorted(tests, key=attrgetter('name')):
         if is_not_skipped(test):
             run_test(test)
         else:
             sys.stdout.write("  TEST %-35s SKIPPED\n" % test.name)
             sys.stdout.flush()
+
+# With -j, sys.stdout becomes a ThreadOutput: what a thread running a test
+# writes is kept, and printed in one piece when the test ends, so the output
+# of tests that run at once doesn't interleave.  A thread that collects a
+# guest's output keeps it with the output of the test that started the guest
+# (see SupervisedProcess).
+class ThreadOutput:
+    def __init__(self, out):
+        self.out = out
+        self.lock = threading.Lock()
+        self.local = threading.local()
+
+    def write(self, s):
+        buffer = getattr(self.local, 'buffer', None)
+        if buffer is None:
+            with self.lock:
+                return self.out.write(s)
+        buffer.append(s)
+        return len(s)
+
+    def flush(self):
+        if getattr(self.local, 'buffer', None) is None:
+            self.out.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.out, name)
+
+    def current_buffer(self):
+        return getattr(self.local, 'buffer', None)
+
+    def use_buffer(self, buffer):
+        self.local.buffer = buffer
+
+    def run_buffered(self, f):
+        self.local.buffer = []
+        try:
+            return f()
+        finally:
+            with self.lock:
+                self.out.write(''.join(self.local.buffer))
+                self.out.flush()
+            self.local.buffer = None
+
+def run_test_in_parallel(test):
+    def run_and_report():
+        try:
+            run_test(test)
+            return True
+        except:
+            traceback.print_exc(file=sys.stdout)
+            return False
+    # The test's guests keep their disk overlay and QEMU monitor socket in
+    # this directory (see set_test_dir()).
+    with tempfile.TemporaryDirectory(prefix='osv-test-') as test_dir:
+        set_test_dir(test_dir)
+        try:
+            return sys.stdout.run_buffered(run_and_report)
+        finally:
+            set_test_dir(None)
+
+# Tests that measure time spans short enough for the host's scheduling to
+# stretch them: with -j they run alone, after all other tests.
+# idle_spin_max checks how long an idle vCPU polls before it halts, in
+# microseconds, and with 16 guests of 4 vCPUs each on 8 CPUs it measured
+# twice the expected length.
+run_alone_tests = ["idle_spin_max"]
+
+# Run up to cmdargs.jobs tests at once, starting the next one whenever one
+# ends.  After a test fails, start no more tests, wait for the running ones,
+# and exit with an error, as the tests stop at a failure when run one by one.
+# A test's result line is printed only when it ends, so a test still running
+# after a minute (it may be hung) is reported then too.
+def run_in_parallel(tests):
+    if not isinstance(sys.stdout, ThreadOutput):
+        sys.stdout = ThreadOutput(sys.stdout)
+    queue = [test for test in tests if test.name not in run_alone_tests] + \
+            [test for test in tests if test.name in run_alone_tests]
+    running = {}    # future -> [test, start time, reported as long-running]
+    failed = False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=cmdargs.jobs) as pool:
+        while running or (queue and not failed):
+            while queue and not failed and len(running) < cmdargs.jobs:
+                test = queue[0]
+                if test.name in run_alone_tests and running:
+                    break
+                queue.pop(0)
+                if is_not_skipped(test):
+                    running[pool.submit(run_test_in_parallel, test)] = [test, time.time(), False]
+                else:
+                    sys.stdout.write("  TEST %-35s SKIPPED\n" % test.name)
+                    sys.stdout.flush()
+                if test.name in run_alone_tests:
+                    break
+            if running:
+                done, _ = concurrent.futures.wait(running, timeout=5,
+                                                  return_when=concurrent.futures.FIRST_COMPLETED)
+                for f in done:
+                    del running[f]
+                    if not f.result():
+                        failed = True
+                for state in running.values():
+                    if not state[2] and time.time() - state[1] > 60:
+                        sys.stdout.write("  TEST %-35s still running after 60 s\n" % state[0].name)
+                        sys.stdout.flush()
+                        state[2] = True
+    if failed:
+        exit(1)
+
+# The number of tests -j without a number runs at once: one per CPU (on an
+# 8-CPU host, twice as many were only 10% faster), and 1 GB of the memory now
+# available for each: most guests use less than 200 MB, a few up to 2 GB.
+def default_jobs():
+    with open('/proc/meminfo') as f:
+        available = int(re.search(r'MemAvailable:\s+(\d+) kB', f.read()).group(1)) << 10
+    return max(1, min(os.cpu_count(), available >> 30))
 
 def pluralize(word, count):
     if count == 1:
@@ -239,7 +360,15 @@ if __name__ == "__main__":
     parser.add_argument("--arch", action="store", choices=["x86_64","aarch64"], default=host_arch,
                         help="specify QEMU architecture: x86_64, aarch64")
     parser.add_argument("--linux_ld", action="store_true", help="launch tests with Linux dynamic linker")
+    parser.add_argument("-j", "--jobs", action="store", type=int, nargs='?', default=1, const=0,
+                        help="run up to this many tests at once; without a number, as many as "
+                             "the host's CPUs and memory allow (not with firecracker or --single)")
     cmdargs = parser.parse_args()
+    if cmdargs.jobs == 0:
+        cmdargs.jobs = default_jobs()
+    if cmdargs.jobs > 1 and (cmdargs.hypervisor == 'firecracker' or cmdargs.single):
+        print('-j cannot be used with firecracker or --single')
+        exit(1)
     set_verbose_output(cmdargs.verbose)
 
     if cmdargs.run_options != None:
