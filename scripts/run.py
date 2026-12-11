@@ -6,6 +6,7 @@ import argparse
 import os
 import tempfile
 import errno
+import json
 import re
 
 stty_params = None
@@ -563,6 +564,10 @@ if __name__ == "__main__":
                         help="don't start OSv till otherwise specified, e.g. through the QEMU monitor or a remote gdb")
     parser.add_argument("-i", "--image", action="store", default=None, metavar="IMAGE",
                         help="path to disk image file. defaults to build/$mode/usr.img")
+    parser.add_argument("--overlay", action="store", default=None, metavar="FILE",
+                        help="QEMU only: boot FILE, a copy-on-write qcow2 overlay of the disk image, "
+                             "creating it if it does not exist. The image itself stays unchanged, "
+                             "so several guests can boot it at once")
     parser.add_argument("-N", "--nvme",action="store_true", default=False,
                         help="use NVMe instead of virtio-blk")
     parser.add_argument("-S", "--scsi", action="store_true", default=False,
@@ -688,6 +693,13 @@ if __name__ == "__main__":
     cmdargs.image_file = os.path.abspath(cmdargs.image or os.path.join(osv_base, "build/%s/%s" % (cmdargs.opt_path, default_image_file_name)))
     if not os.path.exists(cmdargs.image_file):
         raise Exception('Image file %s does not exist.' % cmdargs.image_file)
+    if cmdargs.overlay:
+        cmdargs.overlay = os.path.abspath(cmdargs.overlay)
+        if not os.path.exists(cmdargs.overlay):
+            info = subprocess.check_output(["qemu-img", "info", "--output=json", cmdargs.image_file])
+            subprocess.check_call(["qemu-img", "create", "-q", "-f", "qcow2", "-b", cmdargs.image_file,
+                                   "-F", json.loads(info)["format"], cmdargs.overlay])
+        cmdargs.image_file = cmdargs.overlay
 
     if cmdargs.cloud_init_image:
         cmdargs.cloud_init_image = os.path.abspath(cmdargs.cloud_init_image)
