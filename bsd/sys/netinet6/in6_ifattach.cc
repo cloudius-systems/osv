@@ -555,12 +555,12 @@ in6_ifattach_linklocal(struct ifnet *ifp, struct ifnet *altifp)
 	 * address, and then reconfigure another one, the prefix is still
 	 * valid with referring to the old link-local address.
 	 */
-	if (nd6_prefix_lookup(&pr0) == NULL) {
-		if ((error = nd6_prelist_add(&pr0, NULL, NULL)) != 0)
-			return (error);
-	}
+	ND6_LOCK();
+	if (nd6_prefix_lookup(&pr0) == NULL)
+		error = nd6_prelist_add(&pr0, NULL, NULL);
+	ND6_UNLOCK();
 
-	return 0;
+	return (error);
 }
 
 /*

@@ -30,6 +30,7 @@
  */
 
 #include <sys/cdefs.h>
+#include <atomic>
 __FBSDID("$FreeBSD: stable/9/sys/netinet6/nd6.c 244524 2012-12-21 00:41:52Z delphij $");
 
 #include <bsd/porting/netport.h>
@@ -133,6 +134,7 @@ static int nd6_is_new_addr_neighbor(struct bsd_sockaddr_in6 *,
 static void nd6_setmtu0(struct ifnet *, struct nd_ifinfo *);
 static void nd6_slowtimo(void *);
 static int regen_tmpaddr(struct in6_ifaddr *);
+static void nd6_defrouter_sync_installed(void);
 static struct llentry *nd6_free(struct llentry *, int);
 static void nd6_llinfo_timer(void *);
 static void clear_llinfo_pqueue(struct llentry *);
@@ -142,11 +144,20 @@ static VNET_DEFINE(struct callout, nd6_slowtimo_ch);
 
 VNET_DEFINE(struct callout, nd6_timer_ch);
 
+struct mtx nd6_mtx;
+
+/*
+ * Set when nd6_rtrequest() saw a default route deleted but could not take
+ * nd6_mtx to clear the router's installed flag; nd6_timer() then clears it.
+ */
+static std::atomic<bool> nd6_defrouter_stale(false);
+
 void
 nd6_init(void)
 {
 	int i;
 
+	mtx_init(&nd6_mtx, "nd6_mtx", NULL, MTX_DEF);
 	LIST_INIT(&V_nd_prefix);
 
 	all1_sa.sin6_family = AF_INET6;
@@ -591,7 +602,6 @@ void
 nd6_timer(void *arg)
 {
 	CURVNET_SET((struct vnet *) arg);
-	int s;
 	struct nd_defrouter *dr, *ndr;
 	struct nd_prefix *pr, *npr;
 	struct in6_ifaddr *ia6, *nia6;
@@ -599,8 +609,11 @@ nd6_timer(void *arg)
 	callout_reset(&V_nd6_timer_ch, V_nd6_prune * hz,
 	    nd6_timer, curvnet);
 
+	ND6_LOCK();
+	if (nd6_defrouter_stale.exchange(false))
+		nd6_defrouter_sync_installed();
+
 	/* expire default router list */
-	s = splnet();
 	TAILQ_FOREACH_SAFE(dr, &V_nd_defrouter, dr_entry, ndr) {
 		struct timeval tv;
 		getmicrotime(&tv);
@@ -699,8 +712,38 @@ nd6_timer(void *arg)
 			prelist_remove(pr);
 		}
 	}
-	splx(s);
+	ND6_UNLOCK();
 	CURVNET_RESTORE();
+}
+
+/*
+ * Clear the installed flag of every default router whose default route is
+ * no longer in the routing table, as nd6_rtrequest() does when it sees one
+ * deleted.  Called with nd6_mtx held.
+ */
+static void
+nd6_defrouter_sync_installed(void)
+{
+	struct bsd_sockaddr_in6 any;
+	struct nd_defrouter *dr;
+	struct rtentry *rt;
+
+	ND6_LOCK_ASSERT();
+	bzero(&any, sizeof(any));
+	any.sin6_family = AF_INET6;
+	any.sin6_len = sizeof(any);
+	rt = in6_rtalloc1((struct bsd_sockaddr *)&any, 0, 0, RT_DEFAULT_FIB);
+	TAILQ_FOREACH(dr, &V_nd_defrouter, dr_entry) {
+		if (!dr->installed)
+			continue;
+		if (rt == NULL || (rt->rt_flags & RTF_GATEWAY) == 0 ||
+		    rt->rt_ifp != dr->ifp ||
+		    !IN6_ARE_ADDR_EQUAL(&SIN6(rt->rt_gateway)->sin6_addr,
+		    &dr->rtaddr))
+			dr->installed = 0;
+	}
+	if (rt != NULL)
+		RTFREE_LOCKED(rt);
 }
 
 /*
@@ -784,6 +827,7 @@ nd6_purge(struct ifnet *ifp)
 	struct nd_defrouter *dr, *ndr;
 	struct nd_prefix *pr, *npr;
 
+	ND6_LOCK();
 	/*
 	 * Nuke default router list entries toward ifp.
 	 * We defer removal of default router list entries that is installed
@@ -837,6 +881,7 @@ nd6_purge(struct ifnet *ifp)
 		/* Refresh default router list. */
 		defrouter_select();
 	}
+	ND6_UNLOCK();
 
 	/* XXXXX
 	 * We do not nuke the neighbor cache entries here any more
@@ -918,6 +963,7 @@ nd6_is_new_addr_neighbor(struct bsd_sockaddr_in6 *addr, struct ifnet *ifp)
 	 * If the address matches one of our on-link prefixes, it should be a
 	 * neighbor.
 	 */
+	ND6_LOCK();
 	LIST_FOREACH(pr, &V_nd_prefix, ndpr_entry) {
 		if (pr->ndpr_ifp != ifp)
 			continue;
@@ -949,9 +995,12 @@ nd6_is_new_addr_neighbor(struct bsd_sockaddr_in6 *addr, struct ifnet *ifp)
 		}
 
 		if (IN6_ARE_MASKED_ADDR_EQUAL(&pr->ndpr_prefix.sin6_addr,
-		    &addr->sin6_addr, &pr->ndpr_mask))
+		    &addr->sin6_addr, &pr->ndpr_mask)) {
+			ND6_UNLOCK();
 			return (1);
+		}
 	}
+	ND6_UNLOCK();
 
 	/*
 	 * If the address is assigned on the node of the other side of
@@ -970,11 +1019,14 @@ nd6_is_new_addr_neighbor(struct bsd_sockaddr_in6 *addr, struct ifnet *ifp)
 	 * If the default router list is empty, all addresses are regarded
 	 * as on-link, and thus, as a neighbor.
 	 */
+	ND6_LOCK();
 	if (ND_IFINFO(ifp)->flags & ND6_IFF_ACCEPT_RTADV &&
 	    TAILQ_EMPTY(&V_nd_defrouter) &&
 	    V_nd6_defifindex == ifp->if_index) {
+		ND6_UNLOCK();
 		return (1);
 	}
+	ND6_UNLOCK();
 
 	return (0);
 }
@@ -1019,8 +1071,31 @@ nd6_free(struct llentry *ln, int gc)
         struct llentry *next;
 	struct nd_defrouter *dr;
 	struct ifnet *ifp;
+	bool nd6_locked;
 
 	LLE_WLOCK_ASSERT(ln);
+
+	ifp = ln->lle_tbl->llt_ifp;
+	nd6_locked = (ND_IFINFO(ifp)->flags & ND6_IFF_ACCEPT_RTADV) != 0;
+
+	/*
+	 * nd6_mtx comes before the llentry locks, so drop the entry's lock
+	 * to take it.  We still hold the reference of the timer that called
+	 * us.  The timer is cancelled below, after the entry is locked again,
+	 * so that one armed meanwhile is cancelled too.  Holding nd6_mtx to
+	 * the end keeps dr from being freed while we use it.
+	 */
+	if (nd6_locked) {
+		LLE_WUNLOCK(ln);
+		ND6_LOCK();
+		LLE_WLOCK(ln);
+		if ((ln->la_flags & LLE_LINKED) == 0) {
+			/* Freed from its table meanwhile: drop our reference. */
+			LLE_FREE_LOCKED(ln);
+			ND6_UNLOCK();
+			return (NULL);
+		}
+	}
 
 	/*
 	 * we used to have pfctlinput(PRC_HOSTDEAD) here.
@@ -1030,9 +1105,7 @@ nd6_free(struct llentry *ln, int gc)
 	/* cancel timer */
 	nd6_llinfo_settimer_locked(ln, -1);
 
-	ifp = ln->lle_tbl->llt_ifp;
-
-	if (ND_IFINFO(ifp)->flags & ND6_IFF_ACCEPT_RTADV) {
+	if (nd6_locked) {
 		dr = defrouter_lookup(&L3_ADDR_SIN6(ln)->sin6_addr, ifp);
 
 		if (dr != NULL && dr->expire &&
@@ -1061,6 +1134,7 @@ nd6_free(struct llentry *ln, int gc)
 			next = LIST_NEXT(ln, lle_next);
 			LLE_REMREF(ln);
 			LLE_WUNLOCK(ln);
+			ND6_UNLOCK();
 			return (next);
 		}
 
@@ -1136,6 +1210,8 @@ nd6_free(struct llentry *ln, int gc)
 	LLE_REMREF(ln);
 	llentry_free(ln);
 	IF_AFDATA_UNLOCK(ifp);
+	if (nd6_locked)
+		ND6_UNLOCK();
 
 	return (next);
 }
@@ -1217,10 +1293,23 @@ nd6_rtrequest(int req, struct rtentry *rt, struct rt_addrinfo *info)
 		 */
 		if (IN6_ARE_ADDR_EQUAL(&in6addr_any, 
 				       &SIN6(rt_key(rt))->sin6_addr)) {
-
+			/*
+			 * The caller holds the routing table locks, which
+			 * come after nd6_mtx, so do not wait for it.  When
+			 * the default router code deletes the route it holds
+			 * nd6_mtx already, and clears dr->installed itself.
+			 * Any other deletion (a routing socket, an interface
+			 * going away) may find it held by another thread;
+			 * then nd6_timer() clears the flag.
+			 */
+			if (!ND6_TRYLOCK()) {
+				nd6_defrouter_stale.store(true);
+				break;
+			}
 			dr = defrouter_lookup(&gateway->sin6_addr, ifp);
 			if (dr != NULL)
 				dr->installed = 0;
+			ND6_UNLOCK();
 		}
 		break;
 	}
@@ -1238,7 +1327,6 @@ nd6_ioctl(u_long cmd, caddr_t data, struct ifnet *ifp)
 	struct nd_defrouter *dr;
 	struct nd_prefix *pr;
 	int i = 0, error = 0;
-	int s;
 
 	switch (cmd) {
 	case SIOCGDRLST_IN6:
@@ -1246,7 +1334,7 @@ nd6_ioctl(u_long cmd, caddr_t data, struct ifnet *ifp)
 		 * obsolete API, use sysctl under net.inet6.icmp6
 		 */
 		bzero(drl, sizeof(*drl));
-		s = splnet();
+		ND6_LOCK();
 		TAILQ_FOREACH(dr, &V_nd_defrouter, dr_entry) {
 			if (i >= DRLSTSIZ)
 				break;
@@ -1259,7 +1347,7 @@ nd6_ioctl(u_long cmd, caddr_t data, struct ifnet *ifp)
 			drl->defrouter[i].if_index = dr->ifp->if_index;
 			i++;
 		}
-		splx(s);
+		ND6_UNLOCK();
 		break;
 	case SIOCGPRLST_IN6:
 		/*
@@ -1275,7 +1363,7 @@ nd6_ioctl(u_long cmd, caddr_t data, struct ifnet *ifp)
 		 * how about separating ioctls into two?
 		 */
 		bzero(oprl, sizeof(*oprl));
-		s = splnet();
+		ND6_LOCK();
 		LIST_FOREACH(pr, &V_nd_prefix, ndpr_entry) {
 			struct nd_pfxrouter *pfr;
 			int j;
@@ -1321,7 +1409,7 @@ nd6_ioctl(u_long cmd, caddr_t data, struct ifnet *ifp)
 
 			i++;
 		}
-		splx(s);
+		ND6_UNLOCK();
 
 		break;
 	case OSIOCGIFINFO_IN6:
@@ -1472,15 +1560,17 @@ nd6_ioctl(u_long cmd, caddr_t data, struct ifnet *ifp)
 #undef ND
 	case SIOCSNDFLUSH_IN6:	/* XXX: the ioctl name is confusing... */
 		/* sync kernel routing table with the default router list */
+		ND6_LOCK();
 		defrouter_reset();
 		defrouter_select();
+		ND6_UNLOCK();
 		break;
 	case SIOCSPFXFLUSH_IN6:
 	{
 		/* flush all the prefix advertised by routers */
 		struct nd_prefix *pr, *next;
 
-		s = splnet();
+		ND6_LOCK();
 		LIST_FOREACH_SAFE(pr, &V_nd_prefix, ndpr_entry, next) {
 			struct in6_ifaddr *ia, *ia_next;
 
@@ -1499,7 +1589,7 @@ nd6_ioctl(u_long cmd, caddr_t data, struct ifnet *ifp)
 			}
 			prelist_remove(pr);
 		}
-		splx(s);
+		ND6_UNLOCK();
 		break;
 	}
 	case SIOCSRTRFLUSH_IN6:
@@ -1507,13 +1597,13 @@ nd6_ioctl(u_long cmd, caddr_t data, struct ifnet *ifp)
 		/* flush all the default routers */
 		struct nd_defrouter *dr, *next;
 
-		s = splnet();
+		ND6_LOCK();
 		defrouter_reset();
 		TAILQ_FOREACH_SAFE(dr, &V_nd_defrouter, dr_entry, next) {
 			defrtrlist_del(dr);
 		}
 		defrouter_select();
-		splx(s);
+		ND6_UNLOCK();
 		break;
 	}
 	case SIOCGNBRINFO_IN6:
@@ -2317,22 +2407,25 @@ nd6_sysctl_drlist(SYSCTL_HANDLER_ARGS)
 	d.rtaddr.sin6_family = AF_INET6;
 	d.rtaddr.sin6_len = sizeof(d.rtaddr);
 
-	/*
-	 * XXX locking
-	 */
+	ND6_LOCK();
 	TAILQ_FOREACH(dr, &V_nd_defrouter, dr_entry) {
 		d.rtaddr.sin6_addr = dr->rtaddr;
 		error = sa6_recoverscope(&d.rtaddr);
-		if (error != 0)
+		if (error != 0) {
+			ND6_UNLOCK();
 			return (error);
+		}
 		d.flags = dr->flags;
 		d.rtlifetime = dr->rtlifetime;
 		d.expire = dr->expire;
 		d.if_index = dr->ifp->if_index;
 		error = SYSCTL_OUT(req, &d, sizeof(d));
-		if (error != 0)
+		if (error != 0) {
+			ND6_UNLOCK();
 			return (error);
+		}
 	}
+	ND6_UNLOCK();
 	return (0);
 }
 
@@ -2356,9 +2449,7 @@ nd6_sysctl_prlist(SYSCTL_HANDLER_ARGS)
 	s6.sin6_family = AF_INET6;
 	s6.sin6_len = sizeof(s6);
 
-	/*
-	 * XXX locking
-	 */
+	ND6_LOCK();
 	LIST_FOREACH(pr, &V_nd_prefix, ndpr_entry) {
 		p.prefix = pr->ndpr_prefix;
 		if (sa6_recoverscope(&p.prefix)) {
@@ -2389,8 +2480,10 @@ nd6_sysctl_prlist(SYSCTL_HANDLER_ARGS)
 		LIST_FOREACH(pfr, &pr->ndpr_advrtrs, pfr_entry)
 			p.advrtrs++;
 		error = SYSCTL_OUT(req, &p, sizeof(p));
-		if (error != 0)
+		if (error != 0) {
+			ND6_UNLOCK();
 			return (error);
+		}
 		LIST_FOREACH(pfr, &pr->ndpr_advrtrs, pfr_entry) {
 			s6.sin6_addr = pfr->router->rtaddr;
 			if (sa6_recoverscope(&s6))
@@ -2398,10 +2491,13 @@ nd6_sysctl_prlist(SYSCTL_HANDLER_ARGS)
 				    "scope error in prefix list (%s)\n",
 				    ip6_sprintf(ip6buf, &pfr->router->rtaddr));
 			error = SYSCTL_OUT(req, &s6, sizeof(s6));
-			if (error != 0)
+			if (error != 0) {
+				ND6_UNLOCK();
 				return (error);
+			}
 		}
 	}
+	ND6_UNLOCK();
 	return (0);
 }
 

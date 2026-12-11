@@ -703,15 +703,24 @@ in6_control(struct socket *so, u_long cmd, caddr_t data,
 		pr0.ndpr_vltime = ifra->ifra_lifetime.ia6t_vltime;
 		pr0.ndpr_pltime = ifra->ifra_lifetime.ia6t_pltime;
 
+		/*
+		 * Hold nd6_mtx from the prefix lookup to the reference the
+		 * address takes on it, so the timer cannot remove the prefix
+		 * in between.
+		 */
+		ND6_LOCK();
 		/* add the prefix if not yet. */
 		if ((pr = nd6_prefix_lookup(&pr0)) == NULL) {
 			/*
 			 * nd6_prelist_add will install the corresponding
 			 * interface route.
 			 */
-			if ((error = nd6_prelist_add(&pr0, NULL, &pr)) != 0)
+			if ((error = nd6_prelist_add(&pr0, NULL, &pr)) != 0) {
+				ND6_UNLOCK();
 				goto out;
+			}
 			if (pr == NULL) {
+				ND6_UNLOCK();
 				bsd_log(LOG_ERR, "nd6_prelist_add succeeded but "
 				        "no prefix\n");
 				error = EINVAL;
@@ -745,6 +754,7 @@ in6_control(struct socket *so, u_long cmd, caddr_t data,
 		 * that is, this address might make other addresses detached.
 		 */
 		pfxlist_onlink_check();
+		ND6_UNLOCK();
 		if (error == 0 && ia) {
 			if (ND_IFINFO(ifp)->flags & ND6_IFF_IFDISABLED) {
 				/*
@@ -788,10 +798,12 @@ in6_control(struct socket *so, u_long cmd, caddr_t data,
 		 * the ioctl operation.
 		 * Note that in6_purgeaddr() will decrement ndpr_refcnt.
 		 */
+		ND6_LOCK();
 		pr = ia->ia6_ndpr;
 		in6_purgeaddr(&ia->ia_ifa);
 		if (pr && pr->ndpr_refcnt == 0)
 			prelist_remove(pr);
+		ND6_UNLOCK();
 		EVENTHANDLER_INVOKE(ifaddr_event, ifp);
 		break;
 	}
@@ -1509,8 +1521,7 @@ in6_purgeaddr(struct bsd_ifaddr *ifa)
 static void
 in6_unlink_ifa(struct in6_ifaddr *ia, struct ifnet *ifp)
 {
-	int	s = splnet();
-
+	ND6_LOCK();
 	IF_ADDR_WLOCK(ifp);
 	TAILQ_REMOVE(&ifp->if_addrhead, &ia->ia_ifa, ifa_link);
 	IF_ADDR_WUNLOCK(ifp);
@@ -1546,8 +1557,8 @@ in6_unlink_ifa(struct in6_ifaddr *ia, struct ifnet *ifp)
 	if ((ia->ia6_flags & IN6_IFF_AUTOCONF)) {
 		pfxlist_onlink_check();
 	}
+	ND6_UNLOCK();
 	ifa_free(&ia->ia_ifa);			/* in6_ifaddrhead */
-	splx(s);
 }
 
 void
