@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <chrono>
 
 static int tests = 0, fails = 0;
@@ -137,6 +138,22 @@ int main(int argc, char *argv[])
     report(compare_time(timesl[1], st.st_mtim),
         "check if utimes made changes to link target's mtime");
 
+
+    /* A time after 2038 needs more than 32 bits: an ext4 inode keeps the
+     * upper ones in its extra time field, and one without that field clamps
+     * the time to INT32_MAX, as on Linux */
+    init_timeval(times[0], 0x80000064, 0);
+    init_timeval(times[1], 0x80000064, 5678);
+    ret = utimes(path, times);
+    report(ret == 0, "check if utimes worked with times after 2038");
+    report(stat(path, &st) == 0, "stat the file again");
+    report((compare_time(times[0], st.st_atim) && compare_time(times[1], st.st_mtim)) ||
+           (st.st_atim.tv_sec == INT32_MAX && st.st_mtim.tv_sec == INT32_MAX),
+        "check changes made to atime and mtime after 2038");
+    printf("ino: %lu - after 2038 -> st_atim: %ld:%ld - st_mtim: %ld:%ld\n",
+        st.st_ino,
+        st.st_atim.tv_sec, st.st_atim.tv_nsec,
+        st.st_mtim.tv_sec, st.st_mtim.tv_nsec);
 
 #ifndef LINUX
     /* Force utimes to fail */
