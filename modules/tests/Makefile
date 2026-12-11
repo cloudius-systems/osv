@@ -327,6 +327,7 @@ tests += tst-at-deadlock.so
 tests += tst-rename-concurrent.so
 tests += tst-unlink-race.so
 tests += tst-dir-remove-race.so
+tests += misc-ext4-headers.so
 tests += tst-close-range.so
 tests += tst-sendmsg-cmsg.so
 tests += tst-blk-all-devices.so
