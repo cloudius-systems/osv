@@ -68,6 +68,8 @@ __FBSDID("$FreeBSD: stable/9/sys/netinet6/in6.c 244524 2012-12-21 00:41:52Z delp
 #include <osv/ioctl.h>
 #include <osv/trace.hh>
 #include <osv/rcu.hh>
+#include <osv/fork_arena.hh>
+#include <osv/kernel_config_fork.h>
 #include <functional>
 
 #include <bsd/sys/sys/param.h>
@@ -2457,6 +2459,12 @@ in6_lltable_new(const struct bsd_sockaddr *l3addr, u_int flags)
 {
 	struct in6_llentry *lle;
 
+#if CONF_fork
+	// The IPv6 analogue of in_lltable_new(): nd6_output_lle() creates the
+	// entry in the sending backend's context, and the RX thread and the
+	// callout dispatcher in AS0 walk it and its ln_timer_ch callout.
+	fork_arena::kernel_heap_scope _lle_kh;
+#endif
 	lle = (struct in6_llentry *) calloc(1, sizeof(struct in6_llentry));
 	if (lle == NULL)		/* NB: caller generates msg */
 		return NULL;
