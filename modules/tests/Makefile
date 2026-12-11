@@ -293,6 +293,7 @@ tests += tst-rename-concurrent.so
 tests += tst-unlink-race.so
 tests += tst-dir-remove-race.so
 tests += tst-close-range.so
+tests += tst-sendmsg-cmsg.so
 tests += tst-blk-all-devices.so
 tests += tst-numa-mempolicy.so
 internal-api-tests += tst-numa-mempolicy.so

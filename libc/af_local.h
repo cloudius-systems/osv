@@ -8,6 +8,8 @@
 #ifndef AF_LOCAL_H_
 #define AF_LOCAL_H_
 
+#include <sys/types.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -15,6 +17,14 @@ extern "C" {
 int socketpair_af_local(int type, int proto, int sv[2]);
 
 int shutdown_af_local(int fd, int how);
+
+struct msghdr;
+/*
+ * sendmsg() and recvmsg() on a socketpair(AF_LOCAL) end.  Return an errno,
+ * or 0 with the byte count in *bytes; ENOTSOCK when fd is not such an end.
+ */
+int sendmsg_af_local(int fd, const struct msghdr *msg, int flags, ssize_t *bytes);
+int recvmsg_af_local(int fd, struct msghdr *msg, int flags, ssize_t *bytes);
 
 #ifdef __cplusplus
 }

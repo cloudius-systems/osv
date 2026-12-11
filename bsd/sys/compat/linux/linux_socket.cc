@@ -1122,15 +1122,13 @@ linux_sendmsg(int s, struct l_msghdr* linux_msg, int flags, ssize_t* bytes)
 	int error;
 
 	/*
-	 * Some Linux applications (ping) define a non-NULL control data
-	 * pointer, but a msg_controllen of 0, which is not allowed in the
-	 * FreeBSD system call interface.  NULL the msg_control pointer in
-	 * order to handle this case.  This should be checked, but allows the
-	 * Linux ping to work.
+	 * kern_sendit() asserts the iovec count, so refuse too many here, as
+	 * Linux does.  The caller's msghdr is not changed: a non-NULL
+	 * msg_control with msg_controllen 0 (Linux ping sends that) holds no
+	 * message, and LINUX_CMSG_FIRSTHDR() returns NULL for it.
 	 */
-
-	if (linux_msg->msg_control != 0 && linux_msg->msg_controllen == 0)
-		linux_msg->msg_control = 0;
+	if (linux_msg->msg_iovlen > UIO_MAXIOV)
+		return (EMSGSIZE);
 
 	error = linux_to_bsd_msghdr(&msg, linux_msg);
 	if (error)
@@ -1157,8 +1155,11 @@ linux_sendmsg(int s, struct l_msghdr* linux_msg, int flags, ssize_t* bytes)
 			goto bad;
 
 		do {
+			/* A message must fit in the buffer, as Linux's CMSG_OK(). */
 			error = EINVAL;
-			if (linux_cmsg->cmsg_len < sizeof(struct l_cmsghdr))
+			if (linux_cmsg->cmsg_len < sizeof(struct l_cmsghdr) ||
+			    linux_cmsg->cmsg_len > linux_msg->msg_controllen -
+			    ((caddr_t)linux_cmsg - (caddr_t)linux_msg->msg_control))
 				goto bad;
 
 			cmsg->cmsg_type =
@@ -1292,6 +1293,10 @@ linux_recvmsg(int s, struct l_msghdr *linux_msg, int flags, ssize_t* bytes)
 	caddr_t outbuf;
 	void *data;
 	int error;
+
+	/* kern_recvit() asserts the iovec count; refuse it, as Linux does. */
+	if (linux_msg->msg_iovlen > UIO_MAXIOV)
+		return (EMSGSIZE);
 
 	error = linux_to_bsd_msghdr(&msg, linux_msg);
 	if (error)

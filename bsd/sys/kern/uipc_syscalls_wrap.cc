@@ -3,7 +3,11 @@
 #include <errno.h>
 #include <assert.h>
 
+#include <limits.h>
+#include <string.h>
 #include <bsd/uipc_syscalls.h>
+#include <bsd/sys/compat/linux/linux.h>
+#include <bsd/sys/compat/linux/linux_socket.h>
 #include <osv/debug.h>
 #include <osv/export.h>
 #include "libc/af_local.h"
@@ -190,6 +194,28 @@ ssize_t recv(int fd, void *buf, size_t len, int flags)
 	return bytes;
 }
 
+/*
+ * sendmsg() and recvmsg() take the Linux struct msghdr, whose counts are
+ * size_t; af_local.cc takes the C library's, whose counts are int and
+ * socklen_t.  Refuse counts that do not fit with the errors the network
+ * socket path gives (linux_sendmsg(), linux_recvmsg()), then copy.
+ */
+static int to_af_local_msghdr(const struct l_msghdr *l, struct msghdr *m)
+{
+	if (l->msg_iovlen > UIO_MAXIOV)
+		return EMSGSIZE;
+	if (l->msg_controllen > INT_MAX)
+		return ENOBUFS;
+	memset(m, 0, sizeof(*m));
+	m->msg_name = (void *)l->msg_name;
+	m->msg_namelen = l->msg_namelen;
+	m->msg_iov = (struct iovec *)l->msg_iov;
+	m->msg_iovlen = l->msg_iovlen;
+	m->msg_control = (void *)l->msg_control;
+	m->msg_controllen = l->msg_controllen;
+	return 0;
+}
+
 extern "C" OSV_LIBC_API
 ssize_t recvmsg(int fd, struct l_msghdr *msg, int flags)
 {
@@ -198,7 +224,19 @@ ssize_t recvmsg(int fd, struct l_msghdr *msg, int flags)
 
 	sock_d("recvmsg(fd=%d, msg=..., flags=0x%x)", fd, flags);
 
-	error = linux_recvmsg(fd, msg, flags, &bytes);
+	// A socketpair(AF_LOCAL) end (af_local.cc), else a network socket.
+	struct msghdr m;
+	error = to_af_local_msghdr(msg, &m);
+	if (!error) {
+		error = recvmsg_af_local(fd, &m, flags, &bytes);
+		if (!error) {
+			msg->msg_namelen = m.msg_namelen;
+			msg->msg_controllen = m.msg_controllen;
+			msg->msg_flags = m.msg_flags;
+		}
+	}
+	if (error == ENOTSOCK)
+		error = linux_recvmsg(fd, msg, flags, &bytes);
 	if (error) {
 		sock_d("recvmsg() failed, errno=%d", error);
 		errno = error;
@@ -254,7 +292,13 @@ ssize_t sendmsg(int fd, const struct l_msghdr *msg, int flags)
 
 	sock_d("sendmsg(fd=%d, msg=..., flags=0x%x)", fd, flags)
 
-	error = linux_sendmsg(fd, (struct l_msghdr *)msg, flags, &bytes);
+	// A socketpair(AF_LOCAL) end (af_local.cc), else a network socket.
+	struct msghdr m;
+	error = to_af_local_msghdr(msg, &m);
+	if (!error)
+		error = sendmsg_af_local(fd, &m, flags, &bytes);
+	if (error == ENOTSOCK)
+		error = linux_sendmsg(fd, (struct l_msghdr *)msg, flags, &bytes);
 	if (error) {
 		sock_d("sendmsg() failed, errno=%d", error);
 		errno = error;
