@@ -2499,27 +2499,37 @@ $(out)/tools/cpiod/cpiod.so: $(out)/tools/cpiod/cpiod.o $(out)/tools/cpiod/cpio.
 # re-created on every compilation. "generated-headers" is used as an order-
 # only dependency on C compilation rules above, so we don't try to compile
 # C code before generating these headers.
-generated-headers: $(out)/gen/include/bits/alltypes.h perhaps-modify-version-h perhaps-modify-drivers-config-h perhaps-modify-syscalls-h
+syscalls-generated = $(addprefix $(out)/gen/include/osv/, syscalls_config.h syscalls.cc syscall_tracepoints.cc)
+generated-headers: $(out)/gen/include/bits/alltypes.h $(out)/gen/include/osv/version.h \
+		$(out)/gen/include/osv/drivers_config.h $(syscalls-generated)
 .PHONY: generated-headers
 
-# While other generated headers only need to be generated once, version.h
-# should be recreated on every compilation. To avoid a cascade of
-# recompilation, the rule below makes sure not to modify version.h's timestamp
-# if the version hasn't changed.  The rules below run on every make, so their
-# scripts print "GEN" themselves, only when they replace a file.
-perhaps-modify-version-h:
-	$(call very-quiet, sh scripts/gen-version-header $(out)/gen/include/osv/version.h)
-.PHONY: perhaps-modify-version-h
-#
+# version.h, drivers_config.h and the syscall files depend on more than files:
+# version.h on "git describe", drivers_config.h on the conf_drivers_* variables
+# and the syscall files on conf_syscalls_list_file. So their rules run their
+# scripts on every make (FORCE). To avoid a cascade of recompilation, each
+# script replaces a file only if its content changed, and prints "GEN" only
+# then. Because these files are the targets of their rules, make checks their
+# timestamps after their scripts ran, so a change recompiles the objects that
+# include it in the same make.
+FORCE:
+.PHONY: FORCE
+
+$(out)/gen/include/osv/version.h: FORCE
+	$(call very-quiet, sh scripts/gen-version-header $@)
+
 # This generates 3 files included by linux.cc - syscalls_config.h, syscalls.cc and syscall_tracepoints.cc.
 # By default gen-syscalls copies the syscalls/syscalls.cc.in and syscalls/syscall_tracepoints.cc as is.
 # If conf_syscalls_list_file parameter is specified, it will filter in only parts of these 2 files based on
 # the list of names of the syscalls in the file conf_syscalls_list_file
 # In either case, syscalls_config.h will contain list of '#define CONF_syscall_*' statements for each selected
 # syscall
-perhaps-modify-syscalls-h:
-	$(call very-quiet, bash scripts/gen-syscalls $(out)/gen/include/osv/ $(conf_syscalls_list_file))
-.PHONY: perhaps-modify-syscalls-h
+$(out)/gen/include/osv/syscalls_config.h: FORCE
+	$(call very-quiet, bash scripts/gen-syscalls $(@D)/ $(conf_syscalls_list_file))
+# gen-syscalls also writes these two files. Their empty recipes run on every
+# make, after gen-syscalls, just so that make re-reads their timestamps.
+$(out)/gen/include/osv/syscalls.cc $(out)/gen/include/osv/syscall_tracepoints.cc: $(out)/gen/include/osv/syscalls_config.h FORCE
+	@:
 
 # Using 'if ($(conf_drivers_*),1)' in the rules below is enough to include whole object
 # files. Sometimes though we need to enable or disable portions of the code specific
@@ -2528,9 +2538,8 @@ perhaps-modify-syscalls-h:
 # then included by relevant source files.
 # This allows for fairly rapid rebuilding of the kernel for specified profiles
 # as only few files need to be re-compiled.
-perhaps-modify-drivers-config-h:
-	$(call very-quiet, sh scripts/gen-drivers-config-header $(arch) $(out)/gen/include/osv/drivers_config.h)
-.PHONY: perhaps-modify-drivers-config-h
+$(out)/gen/include/osv/drivers_config.h: FORCE
+	$(call very-quiet, sh scripts/gen-drivers-config-header $(arch) $@)
 
 $(out)/gen/include/bits/alltypes.h: include/api/$(arch)/bits/alltypes.h.sh
 	$(makedir)
