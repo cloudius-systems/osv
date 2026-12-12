@@ -126,7 +126,15 @@ int pipe2(int pipefd[2], int flags) {
         fdesc fd1(f1);
         fdesc fd2(f2);
 
+#if CONF_fork
+        // execve() in a fork process closes the numbers with the flag.
+        if (flags & O_CLOEXEC) {
+            f1->f_flags |= O_CLOEXEC;
+            f2->f_flags |= O_CLOEXEC;
+        }
+#else
         // O_CLOEXEC ignored by now
+#endif
         if (flags & O_NONBLOCK) {
             f1->f_flags |= FNONBLOCK;
             f2->f_flags |= FNONBLOCK;

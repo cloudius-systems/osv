@@ -15,6 +15,8 @@
 //   tst-fork-fd-overlay echo <fd>    the exec'd program: writes 'o' to 1 and
 //                                    'e' to 2, copies one byte from 0 to 1,
 //                                    and writes 's' to <fd>
+//   tst-fork-fd-overlay probe <fd>.. the exec'd program: exits with bit i set
+//                                    if the i-th <fd> is open
 //
 // Requires CONF_fork; without it the test skips.
 
@@ -88,6 +90,18 @@ static int echo(int fd)
         return 2;
     }
     return write(fd, "s", 1) == 1 ? 0 : 3;
+}
+
+// The exec'd program for the close-on-exec checks.
+static int probe(int argc, char **argv)
+{
+    int open_mask = 0;
+    for (int i = 2; i < argc && i < 9; i++) {
+        if (fcntl(atoi(argv[i]), F_GETFD) != -1) {
+            open_mask |= 1 << (i - 2);
+        }
+    }
+    return open_mask;
 }
 
 // BEAM's case: a child's dup2() of a pipe onto 1 must not change the parent's
@@ -222,6 +236,46 @@ static void parent_redirect()
     }
 }
 
+// Close-on-exec belongs to the descriptor number: execve() closes the
+// numbers that have it in the exec'd program, and the parent's stay open.
+static void cloexec(const char *self)
+{
+    int a[2], b[2], c[2];
+    check(pipe2(a, O_CLOEXEC) == 0 && pipe(b) == 0 && pipe(c) == 0, "the parent opens three pipes");
+    pid_t pid = fork();
+    if (pid == 0) {
+        // a[0] keeps the flag from pipe2(); b[0] gets it from F_SETFD; c[1]
+        // drops it; a[1] gets a copy without it, and b[1] one with it.
+        if (fcntl(b[0], F_SETFD, FD_CLOEXEC) != 0 || fcntl(a[1], F_SETFD, 0) != 0 ||
+                dup2(a[0], c[1]) != c[1] || dup3(b[0], b[1], O_CLOEXEC) != b[1]) {
+            _exit(90);
+        }
+        char n[6][16];
+        int fds[6] = { a[0], b[0], c[0], a[1], b[1], c[1] };
+        for (int i = 0; i < 6; i++) {
+            snprintf(n[i], sizeof(n[i]), "%d", fds[i]);
+        }
+        char *const args[] = { (char *)self, (char *)"probe", n[0], n[1], n[2], n[3], n[4],
+                               n[5], nullptr };
+        execv(self, args);
+        _exit(91);
+    }
+    int status = 0;
+    bool reaped = pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status);
+    printf("the exec'd program's open mask is 0x%x (want 0x2c)\n", WEXITSTATUS(status));
+    check(reaped && WEXITSTATUS(status) == 0x2c,
+          "execve() closes the numbers with close-on-exec, and only those");
+    check(fcntl(a[0], F_GETFD) == FD_CLOEXEC && fcntl(a[1], F_GETFD) == FD_CLOEXEC &&
+          fcntl(b[0], F_GETFD) == 0 && fcntl(b[1], F_GETFD) == 0,
+          "the child's changes of the flag do not reach the parent");
+    check(goes_to(a[1], a[0]) && goes_to(b[1], b[0]) && goes_to(c[1], c[0]),
+          "the parent's pipes are unchanged");
+    int fds[] = { a[0], a[1], b[0], b[1], c[0], c[1] };
+    for (int fd : fds) {
+        close(fd);
+    }
+}
+
 // A file a child receives with SCM_RIGHTS takes the lowest number free in the
 // child: not one it dup2()'d onto, and one it closed even though the parent
 // still has it there.
@@ -271,6 +325,9 @@ int main(int argc, char **argv)
     if (argc > 2 && strcmp(argv[1], "echo") == 0) {
         return echo(atoi(argv[2]));
     }
+    if (argc > 1 && strcmp(argv[1], "probe") == 0) {
+        return probe(argc, argv);
+    }
     errno = 0;
     pid_t probe = fork();
     if (probe == 0) {
@@ -300,6 +357,9 @@ int main(int argc, char **argv)
     }
     if (run("parent")) {
         parent_redirect();
+    }
+    if (run("cloexec")) {
+        cloexec(argv[0]);
     }
     if (run("received")) {
         received();

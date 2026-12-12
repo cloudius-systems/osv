@@ -48,8 +48,10 @@ fork() to those who require it.
   as on Linux. The thread returns to the main address space and the child's
   address space is freed. The parent is a separate thread and is unaffected.
   The exec'd program keeps the child's view of the file descriptors: closing
-  one it inherited, or one it never had, leaves the parent's open, and the
-  descriptors it opens are closed when the parent reaps it.
+  one it inherited leaves the parent's open, and the descriptors it opens are
+  closed when the parent reaps it.  `execve()` closes the descriptors marked
+  close-on-exec (`O_CLOEXEC`, `FD_CLOEXEC`, `dup3()`, `F_DUPFD_CLOEXEC`,
+  `pipe2()`), and the flag belongs to the descriptor number, as on Linux.
 
 - **A descriptor table per process.** OSv has one descriptor table, and a
   child sees the parent's descriptors through it.  A child's `dup2()` or

@@ -45,6 +45,9 @@ void *hold_current_process();
 // signal dispositions: the caller's, reset as POSIX execve() resets them.
 // Called by execve() before it starts the program.
 void exec_signal_actions(void *proc);
+// Close the calling fork process's close-on-exec descriptors.  Called by
+// execve() before it starts the program.
+void exec_close_cloexec();
 // The program the calling thread exec'd has ended: from now on kill() runs no
 // handler of it, and on return none runs, so that the program can be
 // unloaded.  NB: a signal handler that calls it waits for itself.
