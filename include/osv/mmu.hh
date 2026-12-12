@@ -409,6 +409,9 @@ address_space *kernel_address_space();
 // The fork heap arena's per-process state slot of @as (opaque to mmu).
 std::atomic<void*>& fork_arena_state(address_space *as);
 
+// The fork process slot of @as (opaque to mmu; see libc/process/fork.cc).
+std::atomic<void*>& fork_process_slot(address_space *as);
+
 // Does any vma of the current address space intersect [start, end)?
 bool intersects_vma(uintptr_t start, uintptr_t end);
 
