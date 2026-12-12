@@ -203,7 +203,11 @@ ifneq ($(MAKECMDGOALS),menuconfig)
 ifeq (,$(wildcard $(out)/gen/config/kernel_conf.mk))
     $(info Generating default kernel configuration file)
 endif
-$(shell make -f conf/Makefile -j1 mode=$(mode) arch=$(arch) config 1>/dev/null)
+# GNU make before 4.4 does not pass command-line variables to $(shell), so
+# give the configuration step the command line's conf_* assignments, each
+# quoted for the shell as conf/Makefile quotes them.
+conf_cmdline = $(strip $(foreach v,$(filter conf_%,$(.VARIABLES)),$(if $(filter command line,$(origin $v)),'$(subst ','\'',$v=$($v))')))
+$(shell make -f conf/Makefile -j1 mode=$(mode) arch=$(arch)$(if $(conf_cmdline), $(conf_cmdline)) config 1>/dev/null)
 ifneq ($(filter-out 0,$(.SHELLSTATUS)),)
     $(error Generating the kernel configuration failed: make -f conf/Makefile config)
 endif
