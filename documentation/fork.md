@@ -58,6 +58,8 @@ fork() to those who require it.
   `dup3()` onto a number, and its `close()` of a number it inherited, change
   that number in the child (and the processes it forks later) only, so a child
   can redirect 0, 1 and 2 before an `execve()` without touching the parent's.
+  A child's `close()` of a number it never had (one the parent opened after
+  the fork) fails with `EBADF`, as on Linux.
   A child gets its own 0, 1 and 2 at `fork()`, so a later redirect in the
   parent does not reach it.  A number a child closed is free in the child: its
   next `open()` can take it.

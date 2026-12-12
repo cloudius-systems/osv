@@ -276,6 +276,48 @@ static void cloexec(const char *self)
     }
 }
 
+// Whether close(@fd) fails with EBADF.  NB: errno is read in a function of its
+// own, which a fork child calls: the compiler may keep the address of errno
+// across fork() within one function, and on OSv a fork child's thread has
+// its own errno at another address.
+__attribute__((noinline)) static bool close_fails_ebadf(int fd)
+{
+    return close(fd) == -1 && errno == EBADF;
+}
+
+// A child's close() of a number it never had (the parent opened it after the
+// fork) fails with EBADF, and the parent's descriptor stays open.
+static void never_had()
+{
+    int go[2], num[2];
+    make_pipe(go);
+    make_pipe(num);
+    pid_t pid = fork();
+    if (pid == 0) {
+        int n = -1;
+        while (read(num[0], &n, sizeof(n)) != sizeof(n)) {
+            usleep(1000);
+        }
+        (void)write(go[1], close_fails_ebadf(n) ? "y" : "n", 1);
+        _exit(0);
+    }
+    int p[2];
+    make_pipe(p);
+    (void)write(num[1], &p[0], sizeof(p[0]));
+    char c = 0;
+    while (read(go[0], &c, 1) != 1) {
+        usleep(1000);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    check(c == 'y', "a child's close() of a number it never had fails with EBADF");
+    check(goes_to(p[1], p[0]), "the parent's descriptor stays open");
+    int fds[] = { p[0], p[1], go[0], go[1], num[0], num[1] };
+    for (int fd : fds) {
+        close(fd);
+    }
+}
+
 // A file a child receives with SCM_RIGHTS takes the lowest number free in the
 // child: not one it dup2()'d onto, and one it closed even though the parent
 // still has it there.
@@ -360,6 +402,9 @@ int main(int argc, char **argv)
     }
     if (run("cloexec")) {
         cloexec(argv[0]);
+    }
+    if (run("ebadf")) {
+        never_had();
     }
     if (run("received")) {
         received();
