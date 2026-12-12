@@ -187,6 +187,9 @@ struct address_space {
     // The fork heap arena's per-process state (core/fork_arena.cc), created
     // on this address space's first arena allocation and freed with it.
     std::atomic<void*> fork_arena_state{nullptr};
+    // The fork process this address space belongs to (libc/process/fork.cc),
+    // set by fork() and cleared when the address space is retired.
+    std::atomic<void*> fork_process{nullptr};
     // CPUs that may hold TLB entries of this AS (see flush_tlb_as()).
     std::atomic<u64> cpu_mask[sched::max_cpus / 64] = {};
     // Lifetime (see as_hold() in mmu.hh).  users: threads in this AS plus
@@ -241,6 +244,11 @@ address_space *kernel_address_space()
 std::atomic<void*>& fork_arena_state(address_space *as)
 {
     return as->fork_arena_state;
+}
+
+std::atomic<void*>& fork_process_slot(address_space *as)
+{
+    return as->fork_process;
 }
 
 // The address space the current thread runs in: a fork child's private AS, or
