@@ -186,18 +186,11 @@ int fdclose(int fd)
 
 #if CONF_fork
     bool owner_keep_slot = false;
-    // A fork child closing an fd it did NOT inherit and did NOT open itself is
-    // holding only a numeric handle onto one of the PARENT's fds (OSv has one
-    // shared global fd table).  Nulling gfdt[fd] here would tear that fd out
-    // from under the parent -- exactly what corrupted PostgreSQL's postmaster
-    // when a backend's ClosePostmasterPorts() closed the postmaster-owned
-    // death-watch pipe fd.  Treat it as a harmless no-op on the shared slot
-    // (POSIX: the fd is "closed" in the child's process view).
+    // A fork process never had a number it did not inherit, open, or give an
+    // overlay entry: the shared slot, if it holds a file, holds another
+    // process's, which must stay.  So the close fails, as on Linux.
     if (!fork_child_owns_fd(fd)) {
-        if (hide && gfdt[fd].read_by_owner()) {
-            fork_fd_hide(fd);
-        }
-        return 0;
+        return EBADF;
     }
 #endif
 
