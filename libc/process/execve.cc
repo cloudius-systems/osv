@@ -168,6 +168,7 @@ int execve(const char *path, char *const argv[], char *const envp[])
         // not retired while this thread still runs on its stack.  The exec'd
         // program stays in the child's fork process, which its address space
         // named until now.
+        osv::fork::exec_close_cloexec();
         void *proc = osv::fork::hold_current_process();
         osv::fork::exec_signal_actions(proc);
         mmu::as_hold(old_as);
@@ -220,6 +221,7 @@ int execve(const char *path, char *const argv[], char *const envp[])
         if (::access(path, F_OK) != 0) {
             return libc_error(ENOENT);
         }
+        osv::fork::exec_close_cloexec();
         osv::fork::exec_signal_actions(self->fork_process());
     }
     osv::shared_app_t child;

@@ -23,6 +23,7 @@
 #include <osv/app.hh>
 #include <osv/debug.hh>
 #include <osv/file.h>
+#include <fcntl.h>
 #include <osv/kernel_config_fork.h>
 #include <osv/fork_arena.hh>
 #include <osv/pid.h>
@@ -117,6 +118,7 @@ std::unordered_map<pid_t, std::shared_ptr<child_state>> g_children;
 struct fd_entry {
     int fd;
     struct file *fp;   // a reference; nullptr: closed in this process
+    bool cloexec;      // the close-on-exec descriptor flag
 };
 struct fd_overlay {
     u64 mask = 0;                    // bit fd % 64 of every entry
@@ -131,19 +133,20 @@ struct fd_overlay {
                 [](const fd_entry &e, int n) { return e.fd < n; });
         return it != entries.end() && it->fd == fd ? &*it : nullptr;
     }
-    // Give @fd the entry @fp.  Returns whether @fd had an entry, and the file
-    // it held in *@old.
-    bool set(int fd, struct file *fp, struct file **old)
+    // Give @fd the entry @fp with the flag @cloexec.  Returns whether @fd had
+    // an entry, and the file it held in *@old.
+    bool set(int fd, struct file *fp, bool cloexec, struct file **old)
     {
         auto it = std::lower_bound(entries.begin(), entries.end(), fd,
                 [](const fd_entry &e, int n) { return e.fd < n; });
         if (it != entries.end() && it->fd == fd) {
             *old = it->fp;
             it->fp = fp;
+            it->cloexec = cloexec;
             return true;
         }
         *old = nullptr;
-        entries.insert(it, fd_entry{fd, fp});
+        entries.insert(it, fd_entry{fd, fp, cloexec});
         mask |= u64(1) << (fd % 64);
         return false;
     }
@@ -302,14 +305,14 @@ bool descends_from(const process *p, const process *ancestor)
 // ---- fork fd overlay (see fd_overlay) ---------------------------------------
 
 // Publish a copy of @p's overlay @cur (nullptr: none) in which @fd has the
-// entry @fp, and return whether @fd had an entry, with the file it held in
-// *@old.  Called with @p's fd_lock held.
+// entry @fp with the flag @cloexec, and return whether @fd had an entry, with
+// the file it held in *@old.  Called with @p's fd_lock held.
 static bool overlay_publish(process *p, fd_overlay *cur, int fd, struct file *fp,
-                            struct file **old)
+                            bool cloexec, struct file **old)
 {
     fork_arena::kernel_heap_scope kh;
     auto *n = cur ? new fd_overlay(*cur) : new fd_overlay();
-    bool had = n->set(fd, fp, old);
+    bool had = n->set(fd, fp, cloexec, old);
     fork_fd_overlay_mask.fetch_or(n->mask, std::memory_order_relaxed);
     p->overlay.assign(n);
     if (cur) {
@@ -320,13 +323,13 @@ static bool overlay_publish(process *p, fd_overlay *cur, int fd, struct file *fp
     return had;
 }
 
-// Give @fd the entry @fp (nullptr: closed) in @p's overlay; with @add_only,
-// only if @fd has no entry yet.  The entry takes the caller's reference on
+// Give @fd the entry @fp (nullptr: closed) with the flag @cloexec in @p's
+// overlay; with @add_only, only if @fd has no entry yet.  The entry takes the caller's reference on
 // @fp.  Returns whether @fd had an entry, with the file it held in *@old,
 // whose reference passes to the caller.  NB: the caller drops *@old, never
 // under a lock.
-static bool overlay_set(process *p, int fd, struct file *fp, bool add_only,
-                        struct file **old)
+static bool overlay_set(process *p, int fd, struct file *fp, bool cloexec,
+                        bool add_only, struct file **old)
 {
     *old = nullptr;
     SCOPE_LOCK(p->fd_lock);
@@ -334,7 +337,7 @@ static bool overlay_set(process *p, int fd, struct file *fp, bool add_only,
     if (add_only && cur && cur->find(fd)) {
         return true;
     }
-    return overlay_publish(p, cur, fd, fp, old);
+    return overlay_publish(p, cur, fd, fp, cloexec, old);
 }
 
 // Remove @p's overlay and drop the references its entries hold.  Called at
@@ -393,7 +396,7 @@ static fd_overlay *overlay_for_child(process *parent,
             fp = it->second;
             held.erase(it);
         }
-        ov->set(fd, fp, &old);
+        ov->set(fd, fp, fp && (fp->f_flags & O_CLOEXEC), &old);
     }
     for (auto &e : ov->entries) {
         auto it = held.find(e.fd);
@@ -741,7 +744,7 @@ extern "C" bool fork_fd_close(int fd, int *err)
         if (!cur || !cur->find(fd)) {
             return false;
         }
-        overlay_publish(p, cur, fd, nullptr, &old);
+        overlay_publish(p, cur, fd, nullptr, false, &old);
     }
     *err = old ? 0 : EBADF;
     if (old) {
@@ -759,14 +762,15 @@ extern "C" void fork_fd_hide(int fd)
     auto *p = in_fork_process() ? current_process() : nullptr;
     if (p) {
         struct file *old;
-        overlay_set(p, fd, nullptr, true, &old);
+        overlay_set(p, fd, nullptr, false, true, &old);
     }
 }
 
 // Called by fdset() (dup2(), dup3()) with a reference on @fp.  In a fork
-// process, gives @fd the entry @fp, which takes the reference, and returns 1
-// if @fd had no entry (the caller then closes the shared view of @fd in this
-// process), or 0 if it replaced one.  Returns -1 outside a fork process.
+// process, gives @fd the entry @fp, without close-on-exec, which takes the
+// reference, and returns 1 if @fd had no entry (the caller then closes the
+// shared view of @fd in this process), or 0 if it replaced one.  Returns -1
+// outside a fork process.
 extern "C" int fork_fd_set(int fd, struct file *fp)
 {
     auto *p = in_fork_process() ? current_process() : nullptr;
@@ -774,7 +778,7 @@ extern "C" int fork_fd_set(int fd, struct file *fp)
         return -1;
     }
     struct file *old;
-    bool had = overlay_set(p, fd, fp, false, &old);
+    bool had = overlay_set(p, fd, fp, false, false, &old);
     if (old) {
         fdrop(old);
     }
@@ -816,8 +820,68 @@ extern "C" int fork_fd_claim(void *p, int fd, struct file *fp)
         return -1;
     }
     struct file *old;
-    overlay_publish(proc, cur, fd, fp, &old);
+    overlay_publish(proc, cur, fd, fp, fp->f_flags & O_CLOEXEC, &old);
     return 1;
+}
+
+// The close-on-exec flag of @fd in the current fork process, if @fd has an
+// entry there; with @set 0 or 1, set first.  Returns -1 if @fd has no entry
+// (the flag is then the file's O_CLOEXEC), and -2 outside a fork process.
+extern "C" int fork_fd_cloexec(int fd, int set)
+{
+    auto *p = overlay_process();
+    if (!p) {
+        return -2;
+    }
+    SCOPE_LOCK(p->fd_lock);
+    auto *cur = p->overlay.read_by_owner();
+    auto *e = cur->find(fd);
+    if (!e || !e->fp) {
+        return -1;
+    }
+    if (set >= 0 && bool(set) != e->cloexec) {
+        struct file *same;
+        overlay_publish(p, cur, fd, e->fp, set, &same);
+        return set;
+    }
+    return e->cloexec;
+}
+
+// Close the current fork process's close-on-exec descriptors: the entries
+// with the flag, and the numbers it inherited or opened, with no entry, whose
+// file has O_CLOEXEC.  Called by execve() before the program runs.
+void exec_close_cloexec()
+{
+    auto *p = in_fork_process() ? current_process() : nullptr;
+    if (!p) {
+        return;
+    }
+    std::vector<int> fds;
+    WITH_LOCK(g_fd_lock) {
+        SCOPE_LOCK(p->fd_lock);
+        auto *ov = p->overlay.read_by_owner();
+        if (ov) {
+            for (auto &e : ov->entries) {
+                if (e.fp && e.cloexec) {
+                    fds.push_back(e.fd);
+                }
+            }
+        }
+        for (auto *m : { &g_inherited_fds, &g_child_opened_fds }) {
+            auto it = m->find(p);
+            if (it == m->end()) {
+                continue;
+            }
+            for (auto &kv : it->second) {
+                if (!(ov && ov->find(kv.first)) && (kv.second->f_flags & O_CLOEXEC)) {
+                    fds.push_back(kv.first);
+                }
+            }
+        }
+    }
+    for (int fd : fds) {
+        close(fd);
+    }
 }
 
 // The process a thread of an exec'd program belongs to (see struct process).
