@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <algorithm>
 #include <atomic>
 #include <unordered_map>
 #include <unordered_set>
@@ -25,6 +26,7 @@
 #include <osv/kernel_config_fork.h>
 #include <osv/fork_arena.hh>
 #include <osv/pid.h>
+#include <osv/rcu.hh>
 #include "../libc.hh"
 #include "../signal.hh"   // nsignals, signal_actions (per-child sig table)
 
@@ -66,6 +68,11 @@ extern "C" void fork_reap_close_child_opened_fd(int fd, struct file *fp);
 // address space or, for a program a fork child exec'd, its fork process.
 extern "C" void fork_release_process_itimers(void *key);
 
+// Defined in fs/vfs/kern_descrip.cc: how many processes have an fd overlay.
+// While none has, fget() does not look for one.
+extern std::atomic<unsigned> fork_fd_overlays;
+extern std::atomic<u64> fork_fd_overlay_mask;
+
 
 namespace osv {
 namespace fork {
@@ -90,29 +97,70 @@ std::unordered_map<pid_t, std::shared_ptr<child_state>> g_children;
 //
 // A fork process is a fork child and, after execve(), the program it runs.
 // The fd view below is keyed by it.  A fork child runs in its own address
-// space, and g_as_process maps that address space to its process.  execve()
+// space, which names its process (mmu::fork_process_slot()).  execve()
 // moves the thread to the kernel address space and releases the child's, so
 // from then on the exec'd program's threads name the process themselves
 // (sched::thread::fork_process()).
 //
 // A process is referenced by fork()'s bookkeeping until the reap, by its
-// g_as_process entry until the address space is retired, and by each thread
-// of the program it exec'd.  The last reference releases whatever fds are
-// still recorded for it (a thread that outlived the reap may have opened
-// some) and frees it.  Kept on the identity kernel heap.
+// address space until that is retired, and by each thread of the program it
+// exec'd.  The last reference releases whatever fds are still recorded for
+// it (a thread that outlived the reap may have opened some) and frees it.
+// Kept on the identity kernel heap.
+//
+// A process's fd overlay gives some descriptor numbers a meaning of their own
+// in that process: the file it dup2()'d there, or closed.  A number with no
+// entry means what the shared slot gfdt[fd] says.  The overlay is published
+// with RCU and never changed in place: fget() reads it under its
+// rcu_read_lock with no lock, and a change copies it under fd_lock, a leaf
+// lock (gfdt_lock -> g_fd_lock -> fd_lock), and disposes of the old copy.
+struct fd_entry {
+    int fd;
+    struct file *fp;   // a reference; nullptr: closed in this process
+};
+struct fd_overlay {
+    u64 mask = 0;                    // bit fd % 64 of every entry
+    std::vector<fd_entry> entries;   // sorted by fd
+
+    const fd_entry *find(int fd) const
+    {
+        if (!(mask & (u64(1) << (fd % 64)))) {
+            return nullptr;
+        }
+        auto it = std::lower_bound(entries.begin(), entries.end(), fd,
+                [](const fd_entry &e, int n) { return e.fd < n; });
+        return it != entries.end() && it->fd == fd ? &*it : nullptr;
+    }
+    // Give @fd the entry @fp.  Returns whether @fd had an entry, and the file
+    // it held in *@old.
+    bool set(int fd, struct file *fp, struct file **old)
+    {
+        auto it = std::lower_bound(entries.begin(), entries.end(), fd,
+                [](const fd_entry &e, int n) { return e.fd < n; });
+        if (it != entries.end() && it->fd == fd) {
+            *old = it->fp;
+            it->fp = fp;
+            return true;
+        }
+        *old = nullptr;
+        entries.insert(it, fd_entry{fd, fp});
+        mask |= u64(1) << (fd % 64);
+        return false;
+    }
+};
 struct process {
-    std::atomic<unsigned> refs{2};   // fork()'s bookkeeping and g_as_process
+    std::atomic<unsigned> refs{2};   // fork()'s bookkeeping and the address space
     process *parent = nullptr;       // the forking process, referenced; nullptr: top level
     bool forked = false;             // under g_fd_lock: this process has forked
     pid_t pid = 0;                   // the fork child's pid, which an exec'd program keeps
     struct sigaction *exec_actions = nullptr;   // the dispositions of the program it exec'd
     unsigned exec_users = 0;         // under g_pid_lock: kill()s and handlers using them
+    rcu_ptr<fd_overlay> overlay;     // see fd_overlay; nullptr: none
+    mutex fd_lock;                   // serializes changes of overlay
 };
 // How many live processes have forked.  While none has, a fork process's
 // close() skips the hand-over below without taking g_fd_lock.
 std::atomic<unsigned> g_forked_processes{0};
-// child address space -> its process; under g_fd_lock.
-std::unordered_map<mmu::address_space *, process *> g_as_process;
 
 // ---- fork per-process pid identity ---------------------------------------
 //
@@ -223,7 +271,8 @@ bool in_fork_process()
 }
 
 // The fork process the current thread belongs to, or nullptr for the
-// top-level application and the kernel.  Called with g_fd_lock held.
+// top-level application and the kernel.  Needs no lock: the thread's address
+// space, or the thread itself, holds a reference on the process.
 process *current_process()
 {
     auto *t = sched::thread::current();
@@ -234,8 +283,7 @@ process *current_process()
     if (!as) {
         return static_cast<process *>(t->fork_process());
     }
-    auto it = g_as_process.find(as);
-    return it != g_as_process.end() ? it->second : nullptr;
+    return static_cast<process *>(mmu::fork_process_slot(as).load(std::memory_order_acquire));
 }
 
 // Whether @p was forked, directly or not, by @ancestor.
@@ -250,6 +298,112 @@ bool descends_from(const process *p, const process *ancestor)
 }
 
 } // anonymous namespace
+
+// ---- fork fd overlay (see fd_overlay) ---------------------------------------
+
+// Publish a copy of @p's overlay @cur (nullptr: none) in which @fd has the
+// entry @fp, and return whether @fd had an entry, with the file it held in
+// *@old.  Called with @p's fd_lock held.
+static bool overlay_publish(process *p, fd_overlay *cur, int fd, struct file *fp,
+                            struct file **old)
+{
+    fork_arena::kernel_heap_scope kh;
+    auto *n = cur ? new fd_overlay(*cur) : new fd_overlay();
+    bool had = n->set(fd, fp, old);
+    fork_fd_overlay_mask.fetch_or(n->mask, std::memory_order_relaxed);
+    p->overlay.assign(n);
+    if (cur) {
+        rcu_dispose(cur);
+    } else {
+        fork_fd_overlays.fetch_add(1, std::memory_order_relaxed);
+    }
+    return had;
+}
+
+// Give @fd the entry @fp (nullptr: closed) in @p's overlay; with @add_only,
+// only if @fd has no entry yet.  The entry takes the caller's reference on
+// @fp.  Returns whether @fd had an entry, with the file it held in *@old,
+// whose reference passes to the caller.  NB: the caller drops *@old, never
+// under a lock.
+static bool overlay_set(process *p, int fd, struct file *fp, bool add_only,
+                        struct file **old)
+{
+    *old = nullptr;
+    SCOPE_LOCK(p->fd_lock);
+    auto *cur = p->overlay.read_by_owner();
+    if (add_only && cur && cur->find(fd)) {
+        return true;
+    }
+    return overlay_publish(p, cur, fd, fp, old);
+}
+
+// Remove @p's overlay and drop the references its entries hold.  Called at
+// the reap and at the last reference to @p.
+static void overlay_release(process *p)
+{
+    fd_overlay *cur;
+    WITH_LOCK(p->fd_lock) {
+        cur = p->overlay.read_by_owner();
+        p->overlay.assign(nullptr);
+    }
+    if (!cur) {
+        return;
+    }
+    fork_fd_overlays.fetch_sub(1, std::memory_order_relaxed);
+    for (auto &e : cur->entries) {
+        if (e.fp) {
+            fdrop(e.fp);
+        }
+    }
+    fork_arena::kernel_heap_scope kh;
+    rcu_dispose(cur);
+}
+
+// The overlay a child forked by @parent (nullptr: the top level) starts with:
+// a copy of @parent's entries, each with its own reference, and an entry for
+// each of 0, 1 and 2 that @parent's overlay does not give, so a later
+// redirect of those in the parent does not reach the child.  Those take the
+// reference the snapshot @held took, or are closed.  The snapshot's
+// references for numbers the overlay gives are moved to @drop.  Called with
+// g_fd_lock held, on the identity heap.
+static fd_overlay *overlay_for_child(process *parent,
+                                     std::unordered_map<int, struct file *> &held,
+                                     std::vector<struct file *> &drop)
+{
+    auto *ov = new fd_overlay();
+    if (parent) {
+        SCOPE_LOCK(parent->fd_lock);
+        auto *cur = parent->overlay.read_by_owner();
+        if (cur) {
+            *ov = *cur;
+        }
+    }
+    for (auto &e : ov->entries) {
+        if (e.fp) {
+            fhold(e.fp);
+        }
+    }
+    for (int fd = 0; fd <= 2; fd++) {
+        if (ov->find(fd)) {
+            continue;
+        }
+        struct file *fp = nullptr, *old;
+        auto it = held.find(fd);
+        if (it != held.end()) {
+            fp = it->second;
+            held.erase(it);
+        }
+        ov->set(fd, fp, &old);
+    }
+    for (auto &e : ov->entries) {
+        auto it = held.find(e.fd);
+        if (it != held.end()) {
+            drop.push_back(it->second);
+            held.erase(it);
+        }
+    }
+    return ov;
+}
 
 // Snapshot callback: record the inherited fd and the ref taken on its file.
 static void inherit_one_fd(void *ctx, int fd, struct file *fp)
@@ -292,6 +446,10 @@ static void inherit_open_fds(osv::fork::process *child)
                 ++it;
             }
         }
+        auto *ov = overlay_for_child(parent, held, not_ours);
+        fork_fd_overlay_mask.fetch_or(ov->mask, std::memory_order_relaxed);
+        child->overlay.assign(ov);
+        fork_fd_overlays.fetch_add(1, std::memory_order_relaxed);
         g_inherited_fds[child] = std::move(held);
     }
     for (auto *fp : not_ours) {
@@ -303,6 +461,7 @@ static void inherit_open_fds(osv::fork::process *child)
 // it opened.  Called at the reap, and when the last reference to @child goes.
 static void release_inherited_fds(osv::fork::process *child)
 {
+    overlay_release(child);
     std::unordered_map<int, struct file *> held;
     std::unordered_map<int, struct file *> to_clear;
     std::unordered_map<int, struct file *> opened;   // fd -> file* this child opened after fork
@@ -536,6 +695,131 @@ extern "C" bool fork_owner_close_inherited_fd(int fd, struct file *fp)
     return false;
 }
 
+// Called by fget() under rcu_read_lock while some process has an overlay:
+// the file @fd names in the current thread's process, given that the shared
+// slot holds @shared.
+extern "C" struct file *fork_fd_lookup(int fd, struct file *shared)
+{
+    // current_process(), with one call: the kernel address space names no
+    // process, so a thread there may belong to the one it exec'd in.
+    auto *t = sched::thread::current();
+    auto *as = t ? t->address_space() : nullptr;
+    void *p = as ? mmu::fork_process_slot(as).load(std::memory_order_acquire) : nullptr;
+    if (!p) {
+        p = t ? t->fork_process() : nullptr;
+        if (!p) {
+            return shared;
+        }
+    }
+    auto *ov = static_cast<process *>(p)->overlay.read();
+    auto *e = ov ? ov->find(fd) : nullptr;
+    return e ? e->fp : shared;
+}
+
+// The current thread's process, if it has an overlay.
+static process *overlay_process()
+{
+    if (!fork_fd_overlays.load(std::memory_order_relaxed) || !in_fork_process()) {
+        return nullptr;
+    }
+    auto *p = current_process();
+    return p && p->overlay.read_by_owner() ? p : nullptr;
+}
+
+// Called by fdclose() first.  If @fd has an entry in the current thread's
+// process, closes it there and returns true, with *@err 0, or EBADF if it was
+// closed already.  Otherwise returns false: the caller closes the shared view.
+extern "C" bool fork_fd_close(int fd, int *err)
+{
+    auto *p = overlay_process();
+    if (!p) {
+        return false;
+    }
+    struct file *old = nullptr;
+    WITH_LOCK(p->fd_lock) {
+        auto *cur = p->overlay.read_by_owner();
+        if (!cur || !cur->find(fd)) {
+            return false;
+        }
+        overlay_publish(p, cur, fd, nullptr, &old);
+    }
+    *err = old ? 0 : EBADF;
+    if (old) {
+        fdrop(old);
+    }
+    return true;
+}
+
+// Called by fdclose() after it closed a number in the current fork process's
+// view only (an inherited number, or one of another process's): from now on
+// the number is closed in this process, unless another thread of it has given
+// it an entry since.
+extern "C" void fork_fd_hide(int fd)
+{
+    auto *p = in_fork_process() ? current_process() : nullptr;
+    if (p) {
+        struct file *old;
+        overlay_set(p, fd, nullptr, true, &old);
+    }
+}
+
+// Called by fdset() (dup2(), dup3()) with a reference on @fp.  In a fork
+// process, gives @fd the entry @fp, which takes the reference, and returns 1
+// if @fd had no entry (the caller then closes the shared view of @fd in this
+// process), or 0 if it replaced one.  Returns -1 outside a fork process.
+extern "C" int fork_fd_set(int fd, struct file *fp)
+{
+    auto *p = in_fork_process() ? current_process() : nullptr;
+    if (!p) {
+        return -1;
+    }
+    struct file *old;
+    bool had = overlay_set(p, fd, fp, false, &old);
+    if (old) {
+        fdrop(old);
+    }
+    return had ? 0 : 1;
+}
+
+// Called once by _fdalloc(): the current thread's process if it has an
+// overlay, which _fdalloc() then passes to fork_fd_claim(), or nullptr.
+extern "C" void *fork_fd_process()
+{
+    return overlay_process();
+}
+
+// Called by _fdalloc() for each number it tries, with a reference on @fp.
+// Returns -1 if @fd is open in process @p's overlay, 1 if it was closed there
+// and is now @fp (the entry takes the reference), or 0 if it has no entry.
+extern "C" int fork_fd_claim(void *p, int fd, struct file *fp)
+{
+    auto *proc = static_cast<process *>(p);
+    // Only a closed entry needs the lock: the process's own threads are the
+    // only writers, and an entry is never removed while they run.
+    WITH_LOCK(rcu_read_lock) {
+        auto *ov = proc->overlay.read();
+        auto *e = ov ? ov->find(fd) : nullptr;
+        if (!e) {
+            return 0;
+        }
+        if (e->fp) {
+            return -1;
+        }
+    }
+    SCOPE_LOCK(proc->fd_lock);
+    auto *cur = proc->overlay.read_by_owner();
+    auto *e = cur ? cur->find(fd) : nullptr;
+    if (!e) {
+        return 0;
+    }
+    if (e->fp) {
+        return -1;
+    }
+    struct file *old;
+    overlay_publish(proc, cur, fd, fp, &old);
+    return 1;
+}
+
 // The process a thread of an exec'd program belongs to (see struct process).
 extern "C" void fork_process_get(void *p)
 {
@@ -576,18 +860,11 @@ void *hold_current_process()
     return proc;
 }
 
-// Retiring @as ends its g_as_process entry: no thread runs in it any more.
+// Retiring @as drops its reference on its process: no thread runs in it any
+// more.
 static void forget_as_process(mmu::address_space *as)
 {
-    process *proc = nullptr;
-    WITH_LOCK(g_fd_lock) {
-        auto it = g_as_process.find(as);
-        if (it != g_as_process.end()) {
-            proc = it->second;
-            fork_arena::kernel_heap_scope kh;
-            g_as_process.erase(it);
-        }
-    }
+    auto *proc = mmu::fork_process_slot(as).exchange(nullptr, std::memory_order_acq_rel);
     fork_process_put(proc);
 }
 
@@ -1063,7 +1340,7 @@ pid_t fork(void)
         fork_arena::kernel_heap_scope kh;
         proc = new fork::process();
         SCOPE_LOCK(fork::g_fd_lock);
-        fork::g_as_process[child_as] = proc;
+        mmu::fork_process_slot(child_as).store(proc, std::memory_order_release);
         proc->pid = cpid;
         proc->parent = fork::current_process();
         if (proc->parent) {

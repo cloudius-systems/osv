@@ -35,6 +35,19 @@ using namespace osv;
 // (before _fdalloc/fdclose) so both can call them.
 extern "C" void fork_child_opened_fd(int fd, struct file *fp);
 extern "C" bool fork_child_owns_fd(int fd);
+// The per-process fd overlay (libc/process/fork.cc, see fd_overlay there).
+extern "C" struct file *fork_fd_lookup(int fd, struct file *shared);
+extern "C" bool fork_fd_close(int fd, int *err);
+extern "C" void fork_fd_hide(int fd);
+extern "C" int fork_fd_set(int fd, struct file *fp);
+extern "C" void *fork_fd_process();
+extern "C" int fork_fd_claim(void *p, int fd, struct file *fp);
+// How many fork processes have an overlay; while none has, fget() does not
+// look for one.
+std::atomic<unsigned> fork_fd_overlays{0};
+// Bit fd % 64 is set once any overlay has had an entry for fd (and is never
+// cleared): fget() of any other number does not look for one.
+std::atomic<u64> fork_fd_overlay_mask{0};
 #endif
 
 /*
@@ -55,7 +68,25 @@ int _fdalloc(struct file *fp, int *newfd, int min_fd)
 
     fhold(fp);
 
+#if CONF_fork
+    // A number closed in the current fork process's overlay is free there
+    // even while the shared slot holds another process's file, and one open
+    // there is taken.
+    void *proc = fork_fd_process();
+#endif
     for (fd = min_fd; fd < FDMAX; fd++) {
+#if CONF_fork
+        if (proc) {
+            int claimed = fork_fd_claim(proc, fd, fp);
+            if (claimed < 0) {
+                continue;
+            }
+            if (claimed > 0) {
+                *newfd = fd;
+                return 0;
+            }
+        }
+#endif
         if (gfdt[fd])
             continue;
 
@@ -118,7 +149,25 @@ extern "C" bool fork_child_close_inherited_fd(int fd);
 extern "C" bool fork_owner_close_inherited_fd(int fd, struct file *fp);
 #endif
 
+#if CONF_fork
+static int fdclose_shared(int fd, bool hide);
+
 int fdclose(int fd)
+{
+    int error;
+    if (fork_fd_close(fd, &error)) {
+        return error;
+    }
+    return fdclose_shared(fd, true);
+}
+
+// Close what the shared table gives @fd in the current thread's view.  With
+// @hide, a fork process that closed only its view of a number (inherited, or
+// another process's) records the number as closed in its overlay.
+static int fdclose_shared(int fd, bool hide)
+#else
+int fdclose(int fd)
+#endif
 {
     struct file* fp;
 
@@ -127,6 +176,9 @@ int fdclose(int fd)
     // shared gfdt slot and the underlying file stay alive for the parent (or,
     // if the parent already closed it, until the last inheriting child goes).
     if (fork_child_close_inherited_fd(fd)) {
+        if (hide) {
+            fork_fd_hide(fd);
+        }
         return 0;
     }
 #endif
@@ -141,6 +193,9 @@ int fdclose(int fd)
     // death-watch pipe fd.  Treat it as a harmless no-op on the shared slot
     // (POSIX: the fd is "closed" in the child's process view).
     if (!fork_child_owns_fd(fd)) {
+        if (hide && gfdt[fd].read_by_owner()) {
+            fork_fd_hide(fd);
+        }
         return 0;
     }
 #endif
@@ -168,6 +223,12 @@ int fdclose(int fd)
 #endif
     }
 
+#if CONF_fork
+    // The slot stays for the closing fork process's children only.
+    if (hide && owner_keep_slot) {
+        fork_fd_hide(fd);
+    }
+#endif
     fdrop(fp);
 
     return 0;
@@ -253,6 +314,19 @@ int fdset(int fd, struct file *fp)
 
     fhold(fp);
 
+#if CONF_fork
+    // In a fork process the number gets an overlay entry, and the shared
+    // slot keeps what other processes see.  The first time, the process's
+    // shared view of the number is closed.
+    int set = fork_fd_set(fd, fp);
+    if (set >= 0) {
+        if (set > 0) {
+            fdclose_shared(fd, false);
+        }
+        return 0;
+    }
+#endif
+
     WITH_LOCK(gfdt_lock) {
         orig = gfdt[fd].read_by_owner();
         /* Install new file structure in place */
@@ -296,6 +370,11 @@ int fget(int fd, struct file **out_fp)
 #endif
     WITH_LOCK(rcu_read_lock) {
         fp = gfdt[fd].read();
+#if CONF_fork
+        if (fork_fd_overlay_mask.load(std::memory_order_relaxed) & (u64(1) << (fd % 64))) {
+            fp = fork_fd_lookup(fd, fp);
+        }
+#endif
         if (fp == nullptr) {
             return EBADF;
         }
