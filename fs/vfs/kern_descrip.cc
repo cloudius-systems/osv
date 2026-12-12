@@ -42,6 +42,7 @@ extern "C" void fork_fd_hide(int fd);
 extern "C" int fork_fd_set(int fd, struct file *fp);
 extern "C" void *fork_fd_process();
 extern "C" int fork_fd_claim(void *p, int fd, struct file *fp);
+extern "C" int fork_fd_cloexec(int fd, int set);
 // How many fork processes have an overlay; while none has, fget() does not
 // look for one.
 std::atomic<unsigned> fork_fd_overlays{0};
@@ -338,6 +339,43 @@ int fdset(int fd, struct file *fp)
 
     return 0;
 }
+
+#if CONF_fork
+// The close-on-exec flag of @fd, which names @fp.  A number with an overlay
+// entry keeps the flag there; any other uses the file's O_CLOEXEC.
+extern "C" bool fd_get_cloexec(int fd, struct file *fp)
+{
+    int r = fork_fd_cloexec(fd, -1);
+    return r >= 0 ? r : (fp->f_flags & O_CLOEXEC);
+}
+
+// Set the close-on-exec flag of @fd, which names @fp, to @on.  In a fork
+// process the flag belongs to the number: a number with no entry, whose file
+// other processes may share, first gets an entry for @fp, as dup2(fd, fd)
+// would give it.  With @top, the top-level application sets the file's
+// O_CLOEXEC, which a fork child then inherits; without, it changes nothing
+// (fd_set_cloexec() for a new number from dup() or dup3()).
+extern "C" int fd_set_cloexec(int fd, struct file *fp, bool on, bool top)
+{
+    int r = fork_fd_cloexec(fd, on);
+    if (r >= 0 || (r == -1 && bool(fp->f_flags & O_CLOEXEC) == on)) {
+        return 0;
+    }
+    if (r == -1) {
+        int error = fdset(fd, fp);
+        if (!error) {
+            fork_fd_cloexec(fd, on);
+        }
+        return error;
+    }
+    if (top) {
+        FD_LOCK(fp);
+        fp->f_flags = (fp->f_flags & ~O_CLOEXEC) | (on ? O_CLOEXEC : 0);
+        FD_UNLOCK(fp);
+    }
+    return 0;
+}
+#endif
 
 static bool fhold_if_positive(file* f)
 {
