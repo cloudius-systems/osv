@@ -30,9 +30,6 @@ quiet = $(if $V, $1, @echo " $2"; $1)
 
 out = build/$(mode).$(arch)
 
-# conf/kconfig/fs reads these with $(shell,...), so a value given on the
-# make or scripts/build command line reaches the generated configuration.
-export conf_fs_9p conf_fs_9p_tcp
 default_config: $(out)/.config
 
 .PHONY: override_dot_file
