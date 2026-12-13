@@ -358,10 +358,14 @@ VNET_DECLARE(struct callout, nd6_timer_ch);
  * mutex: holders may sleep, and a holder may take it again (the helpers in
  * nd6_rtr.cc take it themselves and are also called with it held).
  *
- * Lock order: nd6_mtx, then IF_ADDR_LOCK, in6_ifaddr_lock, IF_AFDATA_LOCK,
- * the llentry locks, and the routing table locks.  nd6_free() and
- * nd6_na_input() drop the llentry lock before they take nd6_mtx;
- * nd6_rtrequest(), called with the routing table locks held, only tries it.
+ * Lock order: the socket (inpcb) locks, then nd6_mtx, then IF_ADDR_LOCK,
+ * in6_ifaddr_lock, IF_AFDATA_LOCK, the llentry locks, and the routing table
+ * locks.  nd6_free() and nd6_na_input() drop the llentry lock before they
+ * take nd6_mtx; nd6_rtrequest(), called with the routing table locks held,
+ * only tries it.  The socket locks come first because tcp_output() and
+ * rip6_output() hold them through ip6_output() and nd6_output_lle() into
+ * nd6_is_new_addr_neighbor(), which takes nd6_mtx, so code running under
+ * nd6_mtx must not take a socket lock.
  */
 extern struct mtx nd6_mtx;
 #define	ND6_LOCK()		mtx_lock(&nd6_mtx)

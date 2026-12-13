@@ -787,6 +787,7 @@ in6_control(struct socket *so, u_long cmd, caddr_t data,
 	case SIOCDIFADDR_IN6:
 	{
 		struct nd_prefix *pr;
+		struct in6_ifaddr *ia2;
 
 		/*
 		 * If the address being deleted is the only one that owns
@@ -799,6 +800,19 @@ in6_control(struct socket *so, u_long cmd, caddr_t data,
 		 * Note that in6_purgeaddr() will decrement ndpr_refcnt.
 		 */
 		ND6_LOCK();
+		/*
+		 * nd6_timer() may have purged the address while we waited
+		 * for nd6_mtx.  Our reference keeps ia's memory valid, but
+		 * not its place on the address lists, so look it up again.
+		 */
+		ia2 = in6ifa_ifpwithaddr(ifp, &ia->ia_addr.sin6_addr);
+		if (ia2 != NULL)
+			ifa_free(&ia2->ia_ifa);
+		if (ia2 != ia) {
+			ND6_UNLOCK();
+			error = EADDRNOTAVAIL;
+			goto out;
+		}
 		pr = ia->ia6_ndpr;
 		in6_purgeaddr(&ia->ia_ifa);
 		if (pr && pr->ndpr_refcnt == 0)

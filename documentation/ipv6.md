@@ -10,8 +10,13 @@ discovery.
 IPv6 is off by default.  It is the kconfig option `networking_ipv6`
 (`CONF_networking_ipv6`, which defines the FreeBSD `INET6` macro in
 bsd/porting/netport.h), and its default comes from `conf_networking_ipv6` in
-conf/base.mk.  Either set `conf_networking_ipv6=1` there, or give the build a
-kernel configuration file with the option set:
+conf/base.mk.  Set it on the `scripts/build` command line, which records it
+in the build directory's .config:
+
+    ./scripts/build conf_networking_ipv6=1 image=...
+
+or set `conf_networking_ipv6=1` in conf/base.mk, or give the build a kernel
+configuration file with the option set:
 
     cp build/release/.config /tmp/ipv6.config
     sed -i 's/^# CONF_networking_ipv6 is not set$/CONF_networking_ipv6=y/' /tmp/ipv6.config
@@ -19,12 +24,14 @@ kernel configuration file with the option set:
 
 `make menuconfig` (Networking Stack, "Include the IPv6 stack") does the same
 interactively.  Changing the option in an existing build directory rebuilds
-what depends on it.  Do not set conf_networking_ipv6 on the `scripts/build`
-command line: kconfig ignores it there (it reads defaults only from
-conf/base.mk), while the Makefile does not, so the kernel fails to link.
+what depends on it.
 
 With the option off, no IPv6 code is compiled in and `socket(AF_INET6, ...)`
 fails with EAFNOSUPPORT.
+
+It stays off by default because part of neighbor discovery still runs
+without a lock: the Duplicate Address Detection queue, and the address
+flags word it shares with the state under nd6_mtx (see "Locking" below).
 
 ## Static configuration
 
@@ -72,7 +79,11 @@ prefix list and the state hanging off them under one mutex, nd6_mtx
 (bsd/sys/netinet6/nd6.h), which the timer, Router Advertisement processing,
 address configuration, interface detach, and the ioctl and sysctl readers
 take.  nd6.h gives the lock order.  The Duplicate Address Detection queue in
-nd6_nbr.cc is not under it, and is still unlocked.
+nd6_nbr.cc is not under it, and is still unlocked.  So is the address flags
+word, ia6_flags: DAD in nd6_nbr.cc, in6_update_ifa() and the
+SIOCSIFINFO_FLAGS ioctl modify it without nd6_mtx, so an update under
+nd6_mtx (IN6_IFF_DETACHED, IN6_IFF_DEPRECATED) can lose a concurrent DAD
+update of the same word, or be lost to one.
 
 ## Known limitations
 

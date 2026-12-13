@@ -1035,6 +1035,7 @@ nd6_na_input(struct mbuf *m, int off, int icmp6len)
 		 * prevent a la_hold lookup in nd6_output()
 		 * (wouldn't happen, though...)
 		 */
+		ln->la_numheld = 0;
 		for (m_hold = ln->la_hold, ln->la_hold = NULL;
 		    m_hold; m_hold = m_hold_next) {
 			m_hold_next = m_hold->m_hdr.mh_nextpkt;

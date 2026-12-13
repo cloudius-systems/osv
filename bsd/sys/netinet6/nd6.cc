@@ -1081,16 +1081,25 @@ nd6_free(struct llentry *ln, int gc)
 	/*
 	 * nd6_mtx comes before the llentry locks, so drop the entry's lock
 	 * to take it.  We still hold the reference of the timer that called
-	 * us.  The timer is cancelled below, after the entry is locked again,
-	 * so that one armed meanwhile is cancelled too.  Holding nd6_mtx to
-	 * the end keeps dr from being freed while we use it.
+	 * us.  Holding nd6_mtx to the end keeps dr from being freed while we
+	 * use it.
 	 */
 	if (nd6_locked) {
+		int16_t state = ln->ln_state;
+		uint16_t asked = ln->la_asked;
+
 		LLE_WUNLOCK(ln);
 		ND6_LOCK();
 		LLE_WLOCK(ln);
-		if ((ln->la_flags & LLE_LINKED) == 0) {
-			/* Freed from its table meanwhile: drop our reference. */
+		/*
+		 * The wait can be long.  If the entry was freed from its
+		 * table meanwhile, or came back to life (a packet or an
+		 * advertisement changed its state, or armed its timer, which
+		 * then holds its own reference), only drop our reference.
+		 */
+		if ((ln->la_flags & LLE_LINKED) == 0 ||
+		    ln->ln_state != state || ln->la_asked != asked ||
+		    callout_pending(&ln->ln_timer_ch)) {
 			LLE_FREE_LOCKED(ln);
 			ND6_UNLOCK();
 			return (NULL);
@@ -1769,6 +1778,7 @@ nd6_cache_lladdr(struct ifnet *ifp, struct in6_addr *from, char *lladdr,
 				 * prevent a la_hold lookup in nd6_output()
 				 * (wouldn't happen, though...)
 				 */
+				ln->la_numheld = 0;
 				for (m_hold = ln->la_hold, ln->la_hold = NULL;
 				    m_hold; m_hold = m_hold_next) {
 					m_hold_next = m_hold->m_hdr.mh_nextpkt;
@@ -2099,8 +2109,10 @@ nd6_output_lle(struct ifnet *ifp, struct ifnet *origifp, struct mbuf *m0,
 			m_freem(m_hold);
 			i--;
 		}
+		ln->la_numheld = i + 1;
 	} else {
 		ln->la_hold = m;
+		ln->la_numheld = 1;
 	}
 
 	/*
@@ -2376,6 +2388,7 @@ clear_llinfo_pqueue(struct llentry *ln)
 	}
 
 	ln->la_hold = NULL;
+	ln->la_numheld = 0;
 	return;
 }
 
