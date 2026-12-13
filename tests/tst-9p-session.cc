@@ -893,8 +893,14 @@ static void discard_unsent()
                 "unsent discard fails the session");
         require(s->clunk(a, after(milliseconds(1))) == EBADF,
                 "discarded fid is gone");
+        // Failing the session wakes the callers waiting for replies: their
+        // requests are completed with the session error, so they return now,
+        // not at their deadlines 30 s later.
         for (auto& c : busy) {
+            require(c.returns_within(milliseconds(2000)),
+                    "session failure wakes waiting callers");
             c.join();
+            require(c.rc == EIO, "with the session error");
         }
         // With a slot, discard is an ordinary clunk or Tremove.
         fake* g;
