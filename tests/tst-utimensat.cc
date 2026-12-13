@@ -82,6 +82,34 @@ static void test_refused_utimensat_unmounts()
     rmdir(dir);
 }
 
+// As on Linux, a time before 1970, a negative tv_sec, is valid. The times are
+// set on a private ramfs, so the check does not depend on the root file system.
+static void test_pre_epoch_times()
+{
+    const char *dir = "/tmp/tst-utimensat-epoch";
+    const char *file = "/tmp/tst-utimensat-epoch/f";
+    mkdir(dir, 0755);
+    report(mount("none", dir, "ramfs", 0, nullptr) == 0, "mount a private ramfs for times before 1970");
+    int fd = open(file, O_CREAT | O_RDWR, 0644);
+    report(fd >= 0, "create a file for times before 1970");
+    timespec times[2];
+    struct stat st;
+    init_timespec(times[0], -1, 0);
+    init_timespec(times[1], -100, 1234);
+    report(utimensat(AT_FDCWD, file, times, 0) == 0, "utimensat with times before 1970");
+    report(stat(file, &st) == 0 && compare_time(st.st_atim, times[0]) &&
+           compare_time(st.st_mtim, times[1]), "stat reads back the times before 1970");
+    init_timespec(times[0], -100, 0);
+    init_timespec(times[1], -1, 0);
+    report(futimens(fd, times) == 0, "futimens with times before 1970");
+    report(stat(file, &st) == 0 && compare_time(st.st_atim, times[0]) &&
+           compare_time(st.st_mtim, times[1]), "stat reads back the futimens times before 1970");
+    close(fd);
+    report(unlink(file) == 0, "remove the file for times before 1970");
+    report(umount(dir) == 0, "unmount the private ramfs for times before 1970");
+    rmdir(dir);
+}
+
 int main(int argc, char *argv[])
 {
     const char *tmp_folder = "/tmp";
@@ -181,6 +209,7 @@ int main(int argc, char *argv[])
     report(rmdir(tmp_folder_foo) == 0, "remove the folder foo");
 
     test_refused_utimensat_unmounts();
+    test_pre_epoch_times();
 
     /* Report results. */
     printf("SUMMARY: %d tests, %d failures\n", tests, fails);

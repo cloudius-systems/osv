@@ -119,7 +119,30 @@ typedef	struct vattr vattr_t;
 #define EXT4_EPOCH_MASK ((1 << EXT4_EPOCH_BITS) - 1)
 #define EXT4_NSEC_MASK (~0UL << EXT4_EPOCH_BITS)
 
-#define set_inode_time(inode, time, type, extra_avail) { \
+// The times an inode can hold, as in Linux's fs/ext4/ext4.h: the 32-bit base
+// field is signed, and an inode with an extra time field extends it upwards
+// with the field's two epoch bits, to 2446.
+#define EXT4_TIMESTAMP_MIN INT32_MIN
+#define EXT4_NON_EXTRA_TIMESTAMP_MAX INT32_MAX
+#define EXT4_EXTRA_TIMESTAMP_MAX ((((int64_t)1) << 34) - 1 + INT32_MIN)
+
+// Clamp a time to what the inode can hold before storing it, as Linux's
+// timestamp_truncate() does with ext4's s_time_min and s_time_max.
+static struct timespec clamp_inode_time(struct timespec time, bool extra_avail)
+{
+    int64_t max = extra_avail ? EXT4_EXTRA_TIMESTAMP_MAX : EXT4_NON_EXTRA_TIMESTAMP_MAX;
+    if (time.tv_sec < EXT4_TIMESTAMP_MIN) {
+        time.tv_sec = EXT4_TIMESTAMP_MIN;
+        time.tv_nsec = 0;
+    } else if (time.tv_sec > max) {
+        time.tv_sec = max;
+        time.tv_nsec = 0;
+    }
+    return time;
+}
+
+#define set_inode_time(inode, given_time, type, extra_avail) { \
+    struct timespec time = clamp_inode_time(given_time, extra_avail); \
     ext4_inode_set_ ## type ## _time(inode, (int32_t)time.tv_sec); \
     if (extra_avail) { \
         uint32_t extra_time = ((time.tv_sec - (int32_t)time.tv_sec) >> 32) & EXT4_EPOCH_MASK; \
@@ -127,8 +150,9 @@ typedef	struct vattr vattr_t;
     } \
 }
 
+// The base field is signed, as in Linux's ext4_decode_extra_time().
 #define get_inode_time(inode, time, type, extra_avail) { \
-    time.tv_sec = ext4_inode_get_ ## type ## _time(inode); \
+    time.tv_sec = (int32_t)ext4_inode_get_ ## type ## _time(inode); \
     if (extra_avail) { \
         uint32_t extra_time = ext4_inode_get_extra_ ## type ## _time(inode); \
         time.tv_sec += (uint64_t)(extra_time & EXT4_EPOCH_MASK) << 32; \
