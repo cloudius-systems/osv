@@ -96,16 +96,27 @@ int session::wait(deadline d)
     return 0;
 }
 
+void session::fail_locked(int err)
+{
+    // Wake only on the transition: drain() applies _bad and _failed again on
+    // every call, and waking each time would make the waiters wake each
+    // other forever.
+    if (!_table.dead()) {
+        _table.fail(err);
+        _cv.wake_all();
+    }
+}
+
 // Apply completions recorded by received()/retired(), in caller context:
 // decode arrivals in order, then buffer retirements, then free requests
 // whose table slot is fully retired. Called with _mtx held.
 void session::drain()
 {
     if (_bad) {
-        _table.fail(EPROTO);
+        fail_locked(EPROTO);
     }
     if (_failed) {
-        _table.fail(_failed);
+        fail_locked(_failed);
     }
     for (unsigned i = 0; i < _narrived; i++) {
         unsigned id = _arrived[i];
@@ -120,12 +131,12 @@ void session::drain()
             _version_err = rc;
             _version_done = true;
             if (rc) {
-                _table.fail(rc);
+                fail_locked(rc);
             } else {
                 _msize = m;
             }
         } else if (rc) {
-            _table.fail(rc);
+            fail_locked(rc);
         } else {
             _table.received(id, std::move(f));
         }
@@ -295,7 +306,7 @@ int session::call(uint8_t type, const bytes& body, frame& reply, deadline d,
         // transport. A stream with a half-sent or missing frame cannot be
         // resynchronized: the session fails.
         r->gone = true;
-        _table.fail(rc);
+        fail_locked(rc);
     }
     // Collect the result. If d passes (or abort()) first, cancel with a
     // Tflush; a caller that sent one also waits until it resolves, so every
@@ -340,7 +351,7 @@ int session::call(uint8_t type, const bytes& body, frame& reply, deadline d,
         if (wait(cancel ? fd : d) && cancel) {
             // No flush slot within _slot_bound, or no Rflush
             // within flush_timeout of sending Tflush.
-            _table.fail(ETIMEDOUT);
+            fail_locked(ETIMEDOUT);
         }
     }
 }
@@ -377,7 +388,7 @@ int session::flush(std::unique_lock<mutex>& lk, unsigned id, int err)
     }
     lk.lock();
     if (!f) {
-        _table.fail(ENOMEM);
+        fail_locked(ENOMEM);
         _table.retired(request_table::flush_id);
         return 0;
     }
@@ -392,7 +403,7 @@ int session::flush(std::unique_lock<mutex>& lk, unsigned id, int err)
     }
     if (rc) {
         f->gone = true;
-        _table.fail(rc);
+        fail_locked(rc);
     }
     return 0;
 }
@@ -688,7 +699,7 @@ int session::send_clunk(uint32_t fid, deadline d, bool must, uint8_t type)
             // the cancel errno. If dead() is nonzero on return the fid is
             // gone, whatever the value (the session error may itself be
             // ETIMEDOUT).
-            _table.fail(EIO);
+            fail_locked(EIO);
             rc = _table.dead();
         }
         if (o.sent || _table.dead()) {
@@ -761,7 +772,7 @@ int session::negotiate(uint32_t msize, deadline d)
     lk.lock();
     if (rc) {
         r->gone = true;
-        _table.fail(rc);
+        fail_locked(rc);
     }
     for (;;) {
         drain();
@@ -769,7 +780,7 @@ int session::negotiate(uint32_t msize, deadline d)
             return _version_err;
         }
         if (wait(d)) {
-            _table.fail(ETIMEDOUT);
+            fail_locked(ETIMEDOUT);
         }
     }
 }

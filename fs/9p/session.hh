@@ -213,6 +213,10 @@ private:
     static constexpr unsigned version_id = data_tags + 1;
     int wait(deadline d);
     void drain();
+    // Fail the session with err, if it isn't already failed, and wake every
+    // waiter, so callers sleeping in wait() see their requests completed
+    // with err now rather than at their deadlines. Caller holds _mtx.
+    void fail_locked(int err);
     struct outcome {
         bool sent = false;    // submitted, or failed the session trying
         bool replied = false; // the server's reply was returned
