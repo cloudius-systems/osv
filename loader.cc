@@ -993,6 +993,12 @@ void main_cont(int loader_argc, char** loader_argv)
 #if CONF_drivers_xen
     xen::irq_init();
 #endif
+#if CONF_drivers_acpi && defined(__x86_64__)
+    // The page allocator switches to its per-CPU pools once smp_launch() has
+    // brought up the other CPUs, and it sizes and places those pools by NUMA
+    // node, so the topology must be known before then.
+    numa::init();
+#endif
     smp_launch();
     setenv("OSV_CPUS", std::to_string(sched::cpus.size()).c_str(), 1);
     boot_time.event("SMP launched");
@@ -1006,9 +1012,6 @@ void main_cont(int loader_argc, char** loader_argv)
 
 #if CONF_drivers_acpi
     acpi::init();
-#ifdef __x86_64__
-    numa::init();
-#endif
 #endif
 
     if (sched::cpus.size() > sched::max_cpus) {
