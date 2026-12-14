@@ -38,6 +38,21 @@ int main(int argc, char** argv)
     assert(pwrite(fd, first.data(), window, window) == ssize_t(window));
     assert(bench_read_seq(name.data(), total, 4096, true) < 0);
     puts("PASS swapped 256KiB windows rejected");
+    // Two sequential reads, then one elsewhere in the file, over and over:
+    // the second read of each pair restarts the read-ahead ring and the third
+    // drops it while its fills may be in flight.  Every read must still return
+    // the bytes at its own offset.
+    assert(pwrite(fd, first.data(), window, 0) == ssize_t(window));
+    assert(pwrite(fd, second.data(), window, window) == ssize_t(window));
+    std::vector<char> buf(4096);
+    for (size_t off = 0, k = 1; off + 2 * buf.size() <= total; off += 2 * buf.size(), k++) {
+        size_t other = (k * 7919 * buf.size() + 4095) % (total - buf.size());
+        for (size_t at : {off, off + buf.size(), other}) {
+            assert(pread(fd, buf.data(), buf.size(), at) == ssize_t(buf.size()));
+            assert(pattern_check(buf.data(), at, buf.size()) == buf.size());
+        }
+    }
+    puts("PASS interleaved sequential and random reads");
     assert(bench_write(name.data(), total, 4093, true) > 0);
     struct stat st;
     assert(fstat(fd, &st) == 0 && st.st_size == off_t(total));
