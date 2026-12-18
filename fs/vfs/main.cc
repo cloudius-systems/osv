@@ -84,6 +84,12 @@
 
 #include "drivers/zfs.hh"
 #include "bsd/porting/shrinker.h"
+#include <osv/kernel_config_fork.h>
+#if CONF_fork
+// The close-on-exec descriptor flag (fs/vfs/kern_descrip.cc).
+extern "C" bool fd_get_cloexec(int fd, struct file *fp);
+extern "C" int fd_set_cloexec(int fd, struct file *fp, bool on, bool top);
+#endif
 
 using namespace std;
 
@@ -330,9 +336,13 @@ int close_range(unsigned int first, unsigned int last, unsigned int flags)
             // Set close-on-exec on the open fds in the range, leave them open.
             struct file *fp;
             if (fget(fd, &fp) == 0) {
+#if CONF_fork
+                fd_set_cloexec(fd, fp, true, true);
+#else
                 FD_LOCK(fp);
                 fp->f_flags |= O_CLOEXEC;
                 FD_UNLOCK(fp);
+#endif
                 fdrop(fp);
             }
         } else {
@@ -1798,6 +1808,12 @@ int dup(int oldfd)
     error = fdalloc(fp, &newfd);
     if (error)
         goto out_fdrop;
+#if CONF_fork
+    // The new number starts without close-on-exec.
+    if (fd_get_cloexec(newfd, fp)) {
+        fd_set_cloexec(newfd, fp, false, false);
+    }
+#endif
 
     fdrop(fp);
     trace_vfs_dup_ret(newfd);
@@ -1847,6 +1863,11 @@ int dup3(int oldfd, int newfd, int flags)
         fdrop(fp);
         goto out_errno;
     }
+#if CONF_fork
+    if (fd_get_cloexec(newfd, fp) != bool(flags & O_CLOEXEC)) {
+        fd_set_cloexec(newfd, fp, flags & O_CLOEXEC, false);
+    }
+#endif
 
     fdrop(fp);
     trace_vfs_dup3_ret(newfd);
@@ -1926,7 +1947,22 @@ int fcntl(int fd, int cmd, ...)
         error = _fdalloc(fp, &ret, arg);
         if (error)
             goto out_errno;
+#if CONF_fork
+        if (fd_get_cloexec(ret, fp) != (cmd == F_DUPFD_CLOEXEC)) {
+            fd_set_cloexec(ret, fp, cmd == F_DUPFD_CLOEXEC, false);
+        }
+#endif
         break;
+#if CONF_fork
+    // In a fork process the flag belongs to the descriptor number (see
+    // fd_set_cloexec()), and execve() closes the numbers that have it.
+    case F_GETFD:
+        ret = fd_get_cloexec(fd, fp) ? FD_CLOEXEC : 0;
+        break;
+    case F_SETFD:
+        error = fd_set_cloexec(fd, fp, arg & FD_CLOEXEC, true);
+        break;
+#else
     case F_GETFD:
         ret = (fp->f_flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
         break;
@@ -1936,6 +1972,7 @@ int fcntl(int fd, int cmd, ...)
                 ((arg & FD_CLOEXEC) ? O_CLOEXEC : 0);
         FD_UNLOCK(fp);
         break;
+#endif
     case F_GETFL:
         // As explained above, the O_CLOEXEC should have been in f_flags,
         // and shouldn't be returned. Linux always returns 0100000 ("the
