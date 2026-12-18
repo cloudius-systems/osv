@@ -17,6 +17,8 @@ extern "C" {
 
 namespace pthread_private {
 void run_tsd_dtors();
+// Forget the fork handlers registered by an object that occupied [start, end).
+void forget_atfork(const void *start, const void *end);
 }
 #endif
 
