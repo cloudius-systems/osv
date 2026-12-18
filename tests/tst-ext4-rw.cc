@@ -82,6 +82,13 @@ int main()
     // page).  Map and unmap the file many times and confirm free memory does
     // not trend downward: a per-cycle leak of the 3 cached pages would show as
     // a steady multi-page drop across the loop.
+    //
+    // Note that memory::stats::free() leaves out pages held in the per-CPU and
+    // global page pools, and, with conf_fork=1, the pages free_page() holds
+    // back for a while before they can be reused.  As those fill and drain, a
+    // pool refill can take a few hundred pages out of free() once, however
+    // many cycles run.  So run enough cycles that the one-page-per-cycle budget
+    // is several times that, while a 3-page-per-cycle leak still exceeds it.
     {
         fd = open(READScratch, O_RDONLY);
         assert(fd >= 0);
@@ -96,7 +103,7 @@ int main()
             assert(munmap(q, N) == 0);
         }
         size_t free_before = memory::stats::free();
-        const int CYCLES = 200;
+        const int CYCLES = 4000;
         for (int c = 0; c < CYCLES; c++) {
             unsigned char *q = (unsigned char *)mmap(nullptr, N, PROT_READ,
                                                      MAP_SHARED, fd, 0);
@@ -108,7 +115,7 @@ int main()
         }
         size_t free_after = memory::stats::free();
         close(fd);
-        // Before the fix this leaks ~3 pages/cycle (200*3*4096 ~= 2.4 MB).
+        // Before the fix this leaks ~3 pages/cycle (4000*3*4096 ~= 47 MB).
         // Allow generous slack for unrelated allocator noise but well under a
         // real leak.
         ssize_t dropped = (ssize_t)free_before - (ssize_t)free_after;

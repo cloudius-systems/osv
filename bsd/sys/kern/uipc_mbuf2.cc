@@ -63,6 +63,8 @@
 #include <bsd/porting/netport.h>
 
 #include <bsd/porting/uma_stub.h>
+#include <osv/fork_arena.hh>
+#include <osv/kernel_config_fork.h>
 #include <bsd/sys/sys/mbuf.h>
 #include <bsd/sys/sys/queue.h>
 
@@ -309,6 +311,14 @@ m_tag_alloc(uint32_t cookie, int type, int len, int wait)
 	MBUF_CHECKSLEEP(wait);
 	if (len < 0)
 		return NULL;
+#if CONF_fork
+	// A tag hangs off a shared mbuf, and whichever thread frees the mbuf
+	// walks and frees its tags, so it goes on the kernel heap as the mbuf
+	// does.  ip6_input() tags every packet it delivers; it runs in an
+	// application thread when a net channel hands a packet back to the
+	// slow path.
+	fork_arena::kernel_heap_scope _tag_kh;
+#endif
 	t = static_cast<m_tag*>(malloc(len + sizeof(struct m_tag)));
 	if (t == NULL)
 		return NULL;
