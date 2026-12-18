@@ -45,6 +45,7 @@
 #include <osv/file.h>
 #include <osv/mount.h>
 #include <osv/vnode_attr.h>
+#include <osv/fork_arena.hh>
 
 #include "ramfs.h"
 
@@ -72,6 +73,14 @@ ramfs_allocate_node(const char *name, int type)
 {
     struct ramfs_node *np;
 
+    // A ramfs node is the in-memory inode: shared filesystem state inherited
+    // across fork().  Keep it (and its name + segment map) on the identity
+    // kernel heap, not the COW fork arena -- otherwise the child's first write
+    // to it (e.g. the rn_atime update set_times_to_now() does on every read)
+    // takes a COW write fault nested inside the page-fault handler (fatal).
+#if CONF_fork
+    fork_arena::kernel_heap_scope kh;
+#endif
     np = (ramfs_node *) malloc(sizeof(struct ramfs_node));
     if (np == NULL)
         return NULL;
@@ -209,7 +218,10 @@ ramfs_rename_node(struct ramfs_node *np, char *name)
         /* Reuse current name buffer */
         strlcpy(np->rn_name, name, np->rn_namelen + 1);
     } else {
-        /* Expand name buffer */
+        /* Expand name buffer, on the kernel heap like the node (see there). */
+#if CONF_fork
+        fork_arena::kernel_heap_scope kh;
+#endif
         tmp = (char *) malloc(len + 1);
         if (tmp == NULL)
             return ENOMEM;
@@ -312,9 +324,14 @@ ramfs_symlink(struct vnode *dvp, char *name, char *link)
     if (np == NULL)
         return ENOMEM;
     // Save the link target without the final null, as readlink() wants it.
+    // The target and its segment-map entry belong to the node, so they go on
+    // the kernel heap like the node (see ramfs_allocate_node).
     size_t len = strlen(link);
     np->rn_size = len;
 
+#if CONF_fork
+    fork_arena::kernel_heap_scope kh;
+#endif
     ramfs_file_segment new_segment = {
         .size = len,
         .data = strndup(link, len)
