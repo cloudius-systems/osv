@@ -179,6 +179,8 @@ You can run unit tests in a number of ways:
 ```
 ./scripts/build check                  # Create ZFS test image and run all tests on QEMU
 
+./scripts/build -j8 check              # The same, building and running 8 tests at once
+
 ./scripts/build check fs=rofs          # Create ROFS test image and run all tests on QEMU
 
 ./scripts/build image=tests && \       # Create ZFS test image and run all tests on Firecracker

@@ -9,6 +9,28 @@ import socket
 tests = []
 _verbose_output = False
 
+# test.py -j runs several tests at once, each in a thread of its own with a
+# directory of its own (set_test_dir()).  The guests of such a test boot a
+# copy-on-write overlay of the test image in that directory instead of the
+# image itself (run.py --overlay), so they don't write the command line of one
+# test into the image another test is booting; the guests of one test share
+# the overlay, as they share the image when tests run one by one.  The guests
+# also get their own QEMU monitor socket and no VNC server, so they don't
+# compete for its fixed name and port, and no gdb server unless they are held
+# for a debugger (hold_with_poweroff, which tracing_smoke_test uses with gdb).
+# Their standard input isn't the terminal, so they don't race to save and
+# restore its settings (run.py's stty and QEMU's stdio do that).  Each guest
+# is added to the test's guests list, so test.py can stop the guests of a test
+# that runs too long (Guest.stop()).
+_per_thread = threading.local()
+
+def set_test_dir(test_dir, guests=None):
+    _per_thread.test_dir = test_dir
+    _per_thread.guests = guests
+
+def _test_dir():
+    return getattr(_per_thread, 'test_dir', None)
+
 osv_base = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..')
 
 class TestFailed(Exception):
@@ -97,6 +119,8 @@ class SupervisedProcess:
     def __init__(self, args, show_output=False, show_output_on_error=True, scan_for_failed_to_load_object_error=True, pipe_stdin=False):
         if pipe_stdin:
             self.process = subprocess.Popen(args, stdout=subprocess.PIPE, stdin=subprocess.PIPE)
+        elif _test_dir():
+            self.process = subprocess.Popen(args, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
         else:
             self.process = subprocess.Popen(args, stdout=subprocess.PIPE)
         self.pipe_stdin = pipe_stdin
@@ -108,7 +132,10 @@ class SupervisedProcess:
         self.show_output_on_error = show_output_on_error
         self.scan_for_failed_to_load_object_error = scan_for_failed_to_load_object_error
         self.osv_started = False
+        self.stop_reason = None
 
+        # With test.py -j, keep the guest's output with its test's output.
+        self.output_buffer = sys.stdout.current_buffer() if hasattr(sys.stdout, 'current_buffer') else None
         self.output_collector_thread = threading.Thread(target=self._output_collector)
         self.line_with_err = ""
         self.output_collector_thread.start()
@@ -123,6 +150,9 @@ class SupervisedProcess:
                 self.show_output = True
 
     def _output_collector(self):
+        if self.output_buffer is not None:
+            sys.stdout.use_buffer(self.output_buffer)
+
         def append_line(line):
             self.cv.acquire()
 
@@ -196,6 +226,8 @@ class SupervisedProcess:
         self.output_collector_thread.join()
         if self.pipe_stdin:
             self.process.stdin.close()
+        if self.stop_reason:
+            raise Exception('Guest stopped: ' + self.stop_reason)
         if self.process.returncode:
             raise Exception('Guest failed (returncode=%d)' % self.process.returncode)
         if self.failed:
@@ -252,7 +284,14 @@ class Guest(SupervisedProcess):
             if hold_with_poweroff:
                 args.append('-H')
 
-            self.monitor_socket = 'qemu-monitor'
+            test_dir = _test_dir()
+            if test_dir:
+                self.monitor_socket = os.path.join(test_dir, 'qemu-monitor')
+                args.extend(['--overlay', os.path.join(test_dir, 'disk.qcow2'), '--vnc', 'none'])
+                if not hold_with_poweroff:
+                    args.append('--nogdb')
+            else:
+                self.monitor_socket = 'qemu-monitor'
             args.extend(['--pass-args=-monitor unix:%s,server,nowait' % self.monitor_socket])
 
             for rule in forward:
@@ -268,6 +307,26 @@ class Guest(SupervisedProcess):
             show_output_on_error=show_output_on_error,
             scan_for_failed_to_load_object_error=scan_for_failed_to_load_object_error,
             pipe_stdin=pipe_stdin)
+
+        guests = getattr(_per_thread, 'guests', None)
+        if guests is not None:
+            guests.append(self)
+
+    # Ask QEMU to quit, from another thread than the test's, and make join()
+    # fail with the reason given, as the guest may still exit with status 0.
+    # Returns False if QEMU's monitor socket can't be reached yet (QEMU may
+    # not have created it), so the caller can try again later.
+    def stop(self, reason):
+        self.stop_reason = reason
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.connect(self.monitor_socket)
+            s.send('quit\n'.encode())
+            return True
+        except OSError:
+            return False
+        finally:
+            s.close()
 
     def kill(self):
         if self.monitor_socket != None:

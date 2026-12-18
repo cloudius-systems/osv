@@ -116,36 +116,14 @@ static int trial(int backlog, int nconn, int *done)
     printf("accepted %d of %d within 1 s\n", accepted, nconn);
     fflush(stdout);
 
-    // Empty the queue before closing the listener: closing a listener that
-    // still holds unaccepted connections is a separate problem.  Connections
-    // past the limit reach the server on SYN-ACK retransmits, 3 s later, so
-    // accept until as many as completed on the client side are accepted (up
-    // to 30 s).  Then reset the clients rather than close them: a FIN from a
-    // client the server has not accepted would complete its connection and
-    // queue it.  Accept once more for 100 ms for anything that was queued
-    // just before the reset; accept() may report ECONNABORTED for it.
-    for (int round = 0; round < 3000 && (int)acc.size() < *done; round++) {
-        int c;
-        while ((c = accept(ls, nullptr, nullptr)) >= 0) {
-            acc.push_back(c);
-        }
-        poll(&lp, 1, 10);
-    }
+    // Reset the clients and close the listener without accepting the rest:
+    // the connections past the queue limit would complete only on SYN-ACK
+    // retransmits, 3 s apart.  Closing the listener aborts any connection
+    // still in its queue (tst-listen-close-queued checks that this works).
     struct linger reset = {1, 0};
     for (int s : fds) {
         setsockopt(s, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset));
         close(s);
-    }
-    for (int round = 0; round < 10; round++) {
-        for (int k = 0; k <= nconn; k++) {
-            int c = accept(ls, nullptr, nullptr);
-            if (c >= 0) {
-                acc.push_back(c);
-            } else if (errno != ECONNABORTED) {
-                break;
-            }
-        }
-        poll(&lp, 1, 10);
     }
     for (int s : acc) {
         close(s);
