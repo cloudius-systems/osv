@@ -1287,7 +1287,7 @@ musl += dirent/alphasort.o
 musl += dirent/scandir.o
 
 libc += env/__environ.o
-musl += env/clearenv.o
+libc += env/clearenv.o
 musl += env/getenv.o
 libc += env/secure_getenv.o
 musl += env/putenv.o
@@ -1295,7 +1295,7 @@ musl += env/setenv.o
 musl += env/unsetenv.o
 
 environ_libc += env/__environ.c
-environ_musl += env/clearenv.c
+environ_libc += env/clearenv.c
 environ_musl += env/getenv.c
 environ_libc += env/secure_getenv.c
 environ_musl += env/putenv.c
