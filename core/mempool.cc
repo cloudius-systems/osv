@@ -613,6 +613,10 @@ public:
     void for_each(Func f) {
         for_each<Func>(0, f);
     }
+    // Like for_each(), but visits the smallest ranges first: the order
+    // lists from order 0 upward, then the huge ranges from the smallest.
+    template<typename Func>
+    void for_each_smallest_first(Func f);
 
     bool empty() const {
         return _not_empty.none();
@@ -829,6 +833,16 @@ static size_t node_offset_within(uint64_t base, size_t size, int node)
     return best == end ? (size_t)-1 : (size_t)(best - base);
 }
 
+static bool node_has_memory(int node)
+{
+    for (auto& r : numa::memory_ranges()) {
+        if ((int)r.node == node) {
+            return true;
+        }
+    }
+    return false;
+}
+
 page_range* page_range_allocator::alloc_page_from_node(int node)
 {
     // Carve a single page physically on NUMA node `node` from the free lists.
@@ -844,9 +858,15 @@ page_range* page_range_allocator::alloc_page_from_node(int node)
     //
     // Best-effort: a linear scan over the free lists returning the first match,
     // and nullptr if the node has no free memory so the caller can fall back.
+    // Like alloc(page_size), the scan takes the smallest free ranges first, so
+    // that the large ranges alloc_huge_page() and malloc_large() need are
+    // broken up last.  A node that has no memory at all skips the scan.
+    if (!node_has_memory(node)) {
+        return nullptr;
+    }
     page_range* found = nullptr;
     size_t found_off = 0;   // byte offset of the on-node page within *found
-    for_each(0, [&] (page_range& pr) {
+    for_each_smallest_first([&] (page_range& pr) {
         auto base = mmu::virt_to_phys(static_cast<void*>(&pr));
         size_t off = node_offset_within(base, pr.size, node);
         if (off != (size_t)-1) {
@@ -968,6 +988,23 @@ void page_range_allocator::for_each(unsigned min_order, Func f)
             if (!f(pr)) {
                 return;
             }
+        }
+    }
+}
+
+template<typename Func>
+void page_range_allocator::for_each_smallest_first(Func f)
+{
+    for (unsigned order = 0; order < max_order; order++) {
+        for (auto& pr : _free[order]) {
+            if (!f(pr)) {
+                return;
+            }
+        }
+    }
+    for (auto& pr : _free_huge) {
+        if (!f(pr)) {
+            return;
         }
     }
 }
@@ -1773,9 +1810,26 @@ void l2::free_batch(page_batch& batch)
 }
 
 namespace stats {
+    // With per-node pools in use, global_l2 serves no CPU and holds nothing,
+    // so report the node pools' sum instead.
     void get_global_l2_stats(pool_stats &stats)
     {
-        page_pool::global_l2.stats(stats);
+        if (page_pool::node_l2.empty()) {
+            page_pool::global_l2.stats(stats);
+            return;
+        }
+        stats = {};
+        for (auto* pool : page_pool::node_l2) {
+            if (!pool) {
+                continue;
+            }
+            pool_stats node_stats;
+            pool->stats(node_stats);
+            stats._max += node_stats._max;
+            stats._nr += node_stats._nr;
+            stats._watermark_lo += node_stats._watermark_lo;
+            stats._watermark_hi += node_stats._watermark_hi;
+        }
     }
 
     void get_l1_stats(unsigned int cpu_id, pool_stats &stats)

@@ -24,6 +24,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 // Enough pages that the few the CPU's page cache held before the test (at
@@ -67,6 +68,80 @@ static result measure(unsigned node)
     return r;
 }
 
+// A node-local page should come from the node's smallest free range, as
+// alloc_page() would take it, not from a large range that alloc_huge_page()
+// may need later.  Punch single-page holes into a huge page, so that the
+// node has small free ranges, and check that alloc_page_on_node() fills
+// those holes rather than carve a page from a larger range.
+static bool fill_holes()
+{
+    constexpr size_t huge = mmu::huge_page_size;
+    constexpr int nr_holes = 16;
+    char* block = static_cast<char*>(memory::alloc_huge_page(huge));
+    assert(block);
+    int node = numa::node_of_phys(mmu::virt_to_phys(block));
+    std::vector<char*> holes;
+    for (int i = 0; i < nr_holes; i++) {
+        char* hole = block + (2 * i + 1) * mmu::page_size;
+        assert(numa::node_of_phys(mmu::virt_to_phys(hole)) == node);
+        holes.push_back(hole);
+        memory::free_huge_page(hole, mmu::page_size);
+    }
+    int filled = 0;
+    std::vector<void*> pages;
+    for (int i = 0; i < nr_holes; i++) {
+        void* p = memory::alloc_page_on_node(node);
+        assert(p);
+        pages.push_back(p);
+        for (auto hole : holes) {
+            filled += p == hole;
+        }
+    }
+    printf("node %d: %d of %d single-page holes filled\n", node, filled, nr_holes);
+    // Give every page straight back to the free ranges, not to this CPU's
+    // page pool, so that the huge page coalesces again.
+    for (auto p : pages) {
+        memory::free_huge_page(p, mmu::page_size);
+    }
+    for (int i = 0; i < nr_holes; i++) {
+        memory::free_huge_page(block + 2 * i * mmu::page_size, mmu::page_size);
+    }
+    memory::free_huge_page(block + 2 * nr_holes * mmu::page_size,
+                           huge - 2 * nr_holes * mmu::page_size);
+    return filled * 2 > nr_holes;
+}
+
+// A node pool that refills or gives pages back meanwhile can take the holes
+// first, or free smaller ranges in front of them, so try a few times.
+// Carving from the larger ranges instead fills no hole at all.
+static bool small_ranges_first()
+{
+    for (int trial = 0; trial < 5; trial++) {
+        if (fill_holes()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The "global l2" line of /sys/osv/memory/pools must count the per-node
+// pools, which hold the L2 batches on a multi-node machine.
+static bool global_l2_line_counts_node_pools()
+{
+    FILE* f = fopen("/sys/osv/memory/pools", "r");
+    assert(f);
+    char line[128];
+    unsigned max = 0, lo = 0, hi = 0, nr = 0;
+    bool found = false;
+    while (fgets(line, sizeof(line), f)) {
+        printf("pools: %s", line);
+        found |= sscanf(line, "global l2 (in batches) %u %u %u %u",
+                        &max, &lo, &hi, &nr) == 4;
+    }
+    fclose(f);
+    return found && nr > 0;
+}
+
 int main()
 {
     if (!numa::available() || numa::nr_nodes() < 2) {
@@ -74,6 +149,14 @@ int main()
         return 0;
     }
     int failures = 0;
+    if (!small_ranges_first()) {
+        printf("node-local pages taken from a larger free range FAIL\n");
+        failures++;
+    }
+    if (!global_l2_line_counts_node_pools()) {
+        printf("global l2 shows no batches FAIL\n");
+        failures++;
+    }
     for (auto* c : sched::cpus) {
         if (!numa::cpu_node_known(c->id)) {
             continue;
@@ -93,7 +176,7 @@ int main()
         failures += !ok;
     }
     if (failures) {
-        printf("numa-l2: %d CPU(s) below 90%% local\n", failures);
+        printf("numa-l2: %d check(s) failed\n", failures);
         return 1;
     }
     printf("numa-l2 PASSED\n");
