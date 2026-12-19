@@ -246,7 +246,7 @@ endif
 #   external/x64/acpica - for the ACPICA library (see $(acpi) below).
 # Additional submodules are need when certain make parameters are used.
 ifeq (,$(wildcard musl/include))
-    $(error Missing musl/ directory. Please run "git submodule update --init --recursive")
+    $(error Missing musl/ directory. Please run "git submodule update --init --recursive". If musl's update then fails with "did not contain", also run "git submodule sync musl && git submodule update musl")
 endif
 ifeq (,$(wildcard external/x64/acpica/source))
     $(error Missing external/x64/acpica/ directory. Please run "git submodule update --init --recursive")
