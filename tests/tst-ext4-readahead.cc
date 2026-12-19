@@ -103,6 +103,24 @@ int main(int argc, char** argv)
     check_held("two reads to the end of the file", fds, {0, 128 * 1024}, 32, 128 * 1024);
     remove_files(dir, fds);
 
+    // A file shorter than a window gets a buffer of the file's size.
+    fds = make_files(dir, 64, 20 * 1024);
+    check_held("two reads of a 20 KiB file", fds, {0, 4096}, 64);
+    remove_files(dir, fds);
+
+    // The first fill of a run starts at the read after the second, so it holds
+    // only the 72 KiB the two 64 KiB reads have not returned, not the whole
+    // window of 200 KiB.
+    fds = make_files(dir, 64, 200 * 1024);
+    check_held("two 64 KiB reads of a 200 KiB file", fds, {0, 64 * 1024}, 128, 64 * 1024);
+    remove_files(dir, fds);
+
+    // A read that does not continue the previous one drops the ring and
+    // frees its buffers.
+    fds = make_files(dir, 32, 1 << 20);
+    check_held("three reads, then one elsewhere", fds, {0, 4096, 8192, 600 * 1024}, 32);
+    remove_files(dir, fds);
+
     printf("%s\n", fails ? "FAIL" : "PASS ext4 read-ahead memory");
     return fails ? 1 : 0;
 }
