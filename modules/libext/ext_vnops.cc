@@ -142,9 +142,10 @@ struct auto_inode_ref {
 // application thread before it unmounts the root, and a stopped worker would
 // never exit.
 //
-// Memory: RA_WINDOWS * RA_WINDOW (1 MiB) per open file being read
-// sequentially.  Buffers are allocated as slots are first armed, so a file
-// shorter than the ring only allocates the windows it uses.
+// Memory: at most RA_WINDOWS * RA_WINDOW (1 MiB) per open file being read
+// sequentially.  A slot's buffer is allocated when the slot is armed, and is
+// only as large as the window needs (the file's last window may be short); a
+// read that drops the ring frees them all.
 static const size_t   RA_WINDOW  = 256 * 1024; // bytes per window
 static const unsigned RA_WINDOWS = 4;          // windows per file
 static const unsigned RA_WORKERS = 4;          // workers per mount
@@ -188,6 +189,7 @@ struct ext_vdata {
 
     mutex_t ra_lock;                 // protects all ring fields below
     char    *win_buf[RA_WINDOWS];    // owned; lazily allocated
+    size_t   win_cap[RA_WINDOWS];    // bytes allocated at win_buf
     uint8_t  win_state[RA_WINDOWS];  // ra_slot_state
     size_t   win_len[RA_WINDOWS];    // valid bytes when READY
     uint64_t base;                   // file offset of ring slot 0's stream
@@ -206,6 +208,7 @@ struct ext_vdata {
         mutex_init(&ra_lock);
         for (unsigned i = 0; i < RA_WINDOWS; i++) {
             win_buf[i] = nullptr;
+            win_cap[i] = 0;
             win_state[i] = RA_EMPTY;
             win_len[i] = 0;
         }
@@ -227,9 +230,16 @@ struct ext_vdata {
             pthread_cond_wait(&ra_done_cv, &ra_pool_mtx);
         }
         pthread_mutex_unlock(&ra_pool_mtx);
+        free_buffers();
+    }
+
+    // Free every slot's buffer.  The caller makes sure no slot is FILLING.
+    void free_buffers() {
         for (unsigned i = 0; i < RA_WINDOWS; i++) {
             if (win_buf[i]) {
                 free_contiguous_aligned(win_buf[i]);
+                win_buf[i] = nullptr;
+                win_cap[i] = 0;
             }
         }
     }
@@ -610,23 +620,34 @@ void ext_ra_stop()
 }
 
 // Arm ring slot `slot` (which must currently be EMPTY) to be filled for file
-// offset `off`. Allocates the buffer lazily. Called with ra_lock AND ra_pool_mtx
-// held; queues a job and signals a worker. Leaves the slot EMPTY if the pool
-// is not running or its queue is full.
+// offset `off`. Allocates the buffer, or a larger one if the slot's is too
+// small for this window. Called with ra_lock AND ra_pool_mtx held; queues a
+// job and signals a worker. Leaves the slot EMPTY if the pool is not running,
+// its queue is full or the allocation fails.
 static void ext_arm_slot(ext_vdata *vdata, unsigned slot, uint64_t off,
                          uint64_t fsize)
 {
     if (off >= fsize || ra_nworkers == 0 || ra_shutdown || ra_jobq_n == RA_QUEUE) {
         return;
     }
-    if (!vdata->win_buf[slot]) {
+    size_t len = (size_t)std::min((uint64_t)RA_WINDOW, fsize - off);
+    // A full window, or the file's last window rounded up to the block size.
+    size_t need = RA_WINDOW;
+    if (len < RA_WINDOW) {
+        size_t bsize = ext4_sb_get_block_size(&vdata->fs->sb);
+        need = (len + bsize - 1) / bsize * bsize;
+    }
+    if (vdata->win_cap[slot] < need) {
+        if (vdata->win_buf[slot]) {
+            free_contiguous_aligned(vdata->win_buf[slot]);
+        }
         vdata->win_buf[slot] = (char *)alloc_contiguous_aligned(
-            RA_WINDOW, alignof(std::max_align_t));
+            need, alignof(std::max_align_t));
+        vdata->win_cap[slot] = vdata->win_buf[slot] ? need : 0;
         if (!vdata->win_buf[slot]) {
             return;
         }
     }
-    size_t len = (size_t)std::min((uint64_t)RA_WINDOW, fsize - off);
     vdata->win_state[slot] = RA_FILLING;
     vdata->win_len[slot] = 0;
     vdata->inflight++;
@@ -642,8 +663,8 @@ static void ext_arm_slot(ext_vdata *vdata, unsigned slot, uint64_t off,
 // Drop the whole ring and cancel in-flight fills. Called with ra_lock held on
 // write/truncate invalidation and on a seek. Bumps the generation so any
 // worker result that lands after this is discarded, drains the workers that are
-// mid-read (so their buffers are not being written when reused), then marks all
-// slots EMPTY.
+// mid-read (so their buffers are not being written when freed), then marks all
+// slots EMPTY and frees their buffers.
 static void ext_ra_invalidate(ext_vdata *vdata)
 {
     pthread_mutex_lock(&ra_pool_mtx);
@@ -656,6 +677,7 @@ static void ext_ra_invalidate(ext_vdata *vdata)
         vdata->win_len[i] = 0;
     }
     pthread_mutex_unlock(&ra_pool_mtx);
+    vdata->free_buffers();
     vdata->head = 0;
     vdata->base = 0;
     vdata->ring_active = false;

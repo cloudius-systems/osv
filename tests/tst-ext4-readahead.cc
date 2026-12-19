@@ -91,6 +91,17 @@ int main(int argc, char** argv)
     check_held("one read at offset 0", fds, {0}, 32);
     remove_files(dir, fds);
 
+    // A file shorter than a window gets a buffer of the file's size.
+    fds = make_files(dir, 64, 20 * 1024);
+    check_held("two reads of a 20 KiB file", fds, {0, 4096}, 64);
+    remove_files(dir, fds);
+
+    // A read that does not continue the previous one drops the ring and
+    // frees its buffers.
+    fds = make_files(dir, 32, 1 << 20);
+    check_held("three reads, then one elsewhere", fds, {0, 4096, 8192, 600 * 1024}, 32);
+    remove_files(dir, fds);
+
     printf("%s\n", fails ? "FAIL" : "PASS ext4 read-ahead memory");
     return fails ? 1 : 0;
 }
