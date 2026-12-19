@@ -1,1 +1,1 @@
-../../../../musl_1.2.1/arch/generic/bits/dirent.h
+../../../../musl/arch/generic/bits/dirent.h
