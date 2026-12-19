@@ -114,8 +114,11 @@ struct auto_inode_ref {
 // RA_WORKERS kernel threads (the workers) per mount reads windows ahead of
 // the reader.  A read that continues the previous one is served from the ring
 // by a copy; each window the reader passes is re-armed for the region
-// RA_WINDOWS windows further on.  The commit that added this explains the constants and gives
-// the measurements.
+// RA_WINDOWS windows further on.  A file's first read arms nothing, and a
+// second read that continues it arms the ring from the read after it, so a
+// file that is read once, or once and then elsewhere, costs no read-ahead.
+// The commit that added this explains the constants and gives the
+// measurements.
 //
 // Each ring slot maps to file offset base + i * RA_WINDOW, where base is the
 // window-aligned start of the current sequential run, and head is the slot the
@@ -145,6 +148,7 @@ struct auto_inode_ref {
 static const size_t   RA_WINDOW  = 256 * 1024; // bytes per window
 static const unsigned RA_WINDOWS = 4;          // windows per file
 static const unsigned RA_WORKERS = 4;          // workers per mount
+static const uint64_t RA_NO_READ = UINT64_MAX; // ra_next before a file's first read
 
 enum ra_slot_state { RA_EMPTY = 0, RA_FILLING, RA_READY };
 
@@ -189,7 +193,8 @@ struct ext_vdata {
     uint64_t base;                   // file offset of ring slot 0's stream
     unsigned head;                   // slot currently being consumed
     bool     ring_active;            // ring is armed for a sequential run
-    uint64_t ra_next;                // expected offset of next sequential read
+    uint64_t ra_next;                // expected offset of next sequential read,
+                                     // or RA_NO_READ
     uint64_t gen;                    // bumped on seek/invalidate; stale jobs die
     unsigned inflight;               // slots currently FILLING (queued or running)
     uint32_t inode_no;
@@ -207,7 +212,7 @@ struct ext_vdata {
         base = 0;
         head = 0;
         ring_active = false;
-        ra_next = 0;
+        ra_next = RA_NO_READ;
         gen = 0;
         inflight = 0;
         inode_no = 0;
@@ -654,7 +659,7 @@ static void ext_ra_invalidate(ext_vdata *vdata)
     vdata->head = 0;
     vdata->base = 0;
     vdata->ring_active = false;
-    vdata->ra_next = 0;
+    vdata->ra_next = RA_NO_READ;
 }
 
 // Copy read_amt bytes from ring slot `slot` at slot-relative `rel` into the
@@ -752,11 +757,11 @@ ext_read(vnode_t *vp, struct file *fp, uio_t *uio, int ioflag)
     uint64_t read_amt = std::min(fsize - uio->uio_offset, (uint64_t)uio->uio_resid);
 
     // Read-ahead.  A single-iovec read of at most one window that continues
-    // the previous read of the file (or starts at offset 0 of a file not read
-    // yet) is served from the ring, which is kept RA_WINDOWS windows ahead.
-    // Any other read drops the ring and goes the direct path below, so random
-    // reads do not pay for windows they never use.  A continuing read that
-    // crosses a window boundary also goes the direct path, but keeps the ring.
+    // the previous read of the file is served from the ring, which is kept
+    // RA_WINDOWS windows ahead.  Any other read drops the ring and goes the
+    // direct path below, so random reads do not pay for windows they never
+    // use.  A continuing read that crosses a window boundary also goes the
+    // direct path, but keeps the ring.
     ext_vdata *vdata = (ext_vdata *)vp->v_data;
     if (vdata && uio->uio_iovcnt == 1 && read_amt <= RA_WINDOW) {
         uint64_t off = uio->uio_offset;
@@ -777,15 +782,20 @@ ext_read(vnode_t *vp, struct file *fp, uio_t *uio, int ioflag)
             off < vdata->base + (uint64_t)RA_WINDOWS * RA_WINDOW;
 
         if (!in_ring) {
-            // The first read of a sequential run, or one that has overtaken
-            // the ring: reset the ring to the window holding `off` and arm it.
-            // The drain inside ext_ra_invalidate() keeps a worker from
-            // writing a buffer that is about to be repointed.
+            // The second read of a sequential run, or one that has overtaken
+            // the ring: read this one directly, and reset the ring to the
+            // window holding the next read and arm it.  The drain inside
+            // ext_ra_invalidate() keeps a worker from writing a buffer that
+            // is about to be repointed.
+            uint64_t next = off + read_amt;
             ext_ra_invalidate(vdata);
-            vdata->base = off - (off % RA_WINDOW);
+            vdata->base = next - (next % RA_WINDOW);
             vdata->head = 0;
             vdata->ring_active = true;
-            ext_ring_refill(vdata, off, fsize, fs, vp->v_ino);
+            ext_ring_refill(vdata, next, fsize, fs, vp->v_ino);
+            vdata->ra_next = next;
+            mutex_unlock(&vdata->ra_lock);
+            goto direct;
         }
 
         // Locate the slot holding `off`.
