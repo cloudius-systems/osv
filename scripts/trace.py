@@ -200,13 +200,13 @@ def get_time_range(args):
     end = prof.parse_time_as_nanos(args.until, default_unit=default_unit) if args.until else None
 
     if args.period:
-        if start and end:
+        if start is not None and end is not None:
             raise InvalidArgumentsException("--period cannot be used when both --since and --until are specified")
 
         period = prof.parse_time_as_nanos(args.period)
-        if start:
+        if start is not None:
             end = start + period
-        elif end:
+        elif end is not None:
             start = end - period
         else:
             raise InvalidArgumentsException("--period must be used with --since or --until specified")
@@ -495,12 +495,12 @@ def print_summary(args, printer=sys.stdout.write):
                 count += 1
                 count_per_tp[t.tp] += 1
 
-                if not min_time:
+                if min_time is None:
                     min_time = t.time
                 else:
                     min_time = min(min_time, t.time)
 
-                if not max_time:
+                if max_time is None:
                     max_time = t.time
                 else:
                     max_time = max(max_time, t.time)
