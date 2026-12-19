@@ -19,8 +19,12 @@
 [submodule "musl_0.9.12"]
 	path = musl_0.9.12
 	url = https://github.com/cloudius-systems/musl
+# This submodule's name keeps the musl version it was added with.  The name
+# only identifies its repository under .git/modules/, and keeping it lets
+# existing clones reuse their musl objects.  "git -C musl describe --tags"
+# gives the version that is checked out.
 [submodule "musl_1.2.1"]
-	path = musl_1.2.1
+	path = musl
 	url = https://git.musl-libc.org/git/musl
 [submodule "kbuild"]
 	path = kbuild
