@@ -57,9 +57,9 @@ class TimeRange(object):
         self.end = end
 
     def __contains__(self, timestamp):
-        if self.begin and timestamp < self.begin:
+        if self.begin is not None and timestamp < self.begin:
             return False
-        if self.end and timestamp >= self.end:
+        if self.end is not None and timestamp >= self.end:
             return False
         return True
 
@@ -69,9 +69,9 @@ class TimeRange(object):
         return self.end - self.begin
 
     def intersection(self, other):
-        if not self.begin:
+        if self.begin is None:
             begin = other.begin
-        elif not other.begin:
+        elif other.begin is None:
             begin = self.begin
         else:
             begin = max(self.begin, other.begin)
@@ -83,7 +83,7 @@ class TimeRange(object):
         else:
             end = min(self.end, other.end)
 
-        if begin and end and begin > end:
+        if begin is not None and end is not None and begin > end:
             return None
 
         return TimeRange(begin, end)
