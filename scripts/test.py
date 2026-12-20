@@ -12,6 +12,7 @@ import concurrent.futures
 
 import tests.test_blk as test_blk
 import tests.test_net as test_net
+import tests.test_sched_overshoot as test_sched_overshoot
 import tests.test_tracing as test_tracing
 import tests.test_zfs_arc_max as test_zfs_arc_max
 import tests.test_idle_spin_max as test_idle_spin_max
@@ -432,6 +433,7 @@ if __name__ == "__main__":
 
     test_blk.set_arch(cmdargs.arch)
     test_net.set_arch(cmdargs.arch)
+    test_sched_overshoot.set_arch(cmdargs.arch)
     test_tracing.set_arch(cmdargs.arch)
     test_zfs_arc_max.set_arch(cmdargs.arch)
     test_idle_spin_max.set_arch(cmdargs.arch)
