@@ -302,6 +302,8 @@ tests += tst-uid.so
 tests += tst-clearenv.so
 tests += tst-ipv6-nd6-race.so
 internal-api-tests += tst-reaper-unblocked.so
+tests += tst-sched-overshoot.so
+internal-api-tests += tst-sched-overshoot.so
 
 ifeq ($(arch),aarch64)
 tests += tst-aarch64-dc-cvau.so
