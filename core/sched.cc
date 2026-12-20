@@ -1061,9 +1061,11 @@ void thread::unpin()
 // high request rate.  So this runs more often (the interval is configurable via
 // CONF_sched_load_balance_ms), and on each pass keeps migrating the
 // most-migratable queued thread to the least-loaded CPU until this CPU is no
-// longer meaningfully more loaded than that CPU -- the load difference itself
-// is the terminator, so a pass drains the whole imbalance (which can be larger
-// than the CPU count) rather than a single thread of it.
+// longer more loaded than that CPU, or until it has sent its excess over the
+// mean load.  So a pass drains this CPU's whole share of the imbalance (which
+// can be larger than the CPU count) rather than a single thread of it, and the
+// balancers of all CPUs together send no more than the total excess, even
+// when they all pick the same destination at once.
 void cpu::load_balance()
 {
     notifier::fire();
@@ -1082,13 +1084,24 @@ void cpu::load_balance()
         // destination would keep looking least-loaded and we would pile the
         // whole imbalance onto one CPU instead of spreading it.
         std::vector<unsigned> pending(cpus.size(), 0);
-        // The load difference is the real terminator (see below); this only
-        // caps a pathological storm if loads never converge.  It is generous
-        // (many times the CPU count) so a genuinely large imbalance still
-        // drains in one pass.
+        // Send at most this CPU's excess over the mean load, or one thread if
+        // it has none.  Other CPUs' balancers may pick the same destination in
+        // the same pass, and its load() does not count what they sent until it
+        // takes those threads in; capping each sender at its own excess bounds
+        // what they send together.  load() is runqueue.size(), which leaves
+        // out the running thread and counts the idle thread while it is
+        // queued, so on every CPU it is the number of runnable threads other
+        // than the idle thread.  Here it counts this thread too, which is not
+        // migratable, hence the -1 in mine and in the total.
+        unsigned total = 0;
+        for (auto c : cpus) {
+            total += c->load();
+        }
+        const unsigned mine = load() - 1;
+        const unsigned mean = (total - 1 + cpus.size() - 1) / cpus.size();
+        const unsigned budget = mine > mean ? mine - mean : 1;
         unsigned migrated = 0;
-        const unsigned max_migrations_per_pass = cpus.size() * 8;
-        while (migrated < max_migrations_per_pass) {
+        while (migrated < budget) {
             auto min = *std::min_element(cpus.begin(), cpus.end(),
                     [&pending](cpu* c1, cpu* c2) {
                         return c1->load() + pending[c1->id] <
@@ -1097,9 +1110,10 @@ void cpu::load_balance()
             if (min == this) {
                 break;
             }
-            // This CPU is temporarily running one extra thread (this thread),
-            // so don't migrate a thread away if the difference is only 1.
-            if (min->load() + pending[min->id] >= (load() - 1)) {
+            // Stop once this CPU has at most one more runnable thread than
+            // that one (this thread aside, as above): moving one would only
+            // swap the two loads.
+            if (min->load() + pending[min->id] + 2 >= load()) {
                 break;
             }
 #if CONF_lazy_stack_invariant
