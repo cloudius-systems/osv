@@ -876,7 +876,10 @@ bool get(vfs_file* fp, off_t offset, mmu::hw_ptep<0> ptep, mmu::pt_element<0> pt
                 return mmu::write_pte(newcp->release(), ptep, pte);
             }
         } else if (!shared) {
-            // cow (copy-on-write) of private page from write cache
+            // cow (copy-on-write) of private page from write cache.  The slot
+            // may currently map the write-cache page (a read fault mapped it
+            // there): it stops doing so, so it must stop being registered.
+            wcp->unmap(ptep);
             void* page = memory::alloc_page();
             memcpy(page, wcp->addr(), mmu::page_size);
             return mmu::write_pte(page, ptep, pte);
