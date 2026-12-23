@@ -371,6 +371,8 @@ $(out)/tests/tst-umount-release.o: COMMON += -DCONF_ZFS_OPENZFS
 endif
 tests += tst-blk-inflight.so
 internal-api-tests += tst-blk-inflight.so
+tests += tst-pagecache-ptes.so
+internal-api-tests += tst-pagecache-ptes.so
 
 # tst-pmu calls the kernel's x64 PMU readout, which only conf_pmu=1 builds.
 ifeq ($(arch),x64)

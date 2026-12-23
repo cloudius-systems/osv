@@ -837,6 +837,15 @@ static bool fault_resolved(mmu::hw_ptep<0> ptep, bool write)
     return !pte.empty() && (!write || pte.writable());
 }
 
+// A PTE that maps a page owned by the page cache (registered in a
+// cached_page's _ptes, or the zero page) carries pte_pagecache, so release()
+// knows the frame is not process memory even after the page has been dropped.
+static mmu::pt_element<0> cache_pte(mmu::pt_element<0> pte)
+{
+    pte.set_sw_bit(mmu::pte_pagecache, true);
+    return pte;
+}
+
 bool get(vfs_file* fp, off_t offset, mmu::hw_ptep<0> ptep, mmu::pt_element<0> pte, bool write, bool shared)
 {
     struct stat st;
@@ -876,7 +885,10 @@ bool get(vfs_file* fp, off_t offset, mmu::hw_ptep<0> ptep, mmu::pt_element<0> pt
                 return mmu::write_pte(newcp->release(), ptep, pte);
             }
         } else if (!shared) {
-            // cow (copy-on-write) of private page from write cache
+            // cow (copy-on-write) of private page from write cache.  The slot
+            // may currently map the write-cache page (a read fault mapped it
+            // there): it stops doing so, so it must stop being registered.
+            wcp->unmap(ptep);
             void* page = memory::alloc_page();
             memcpy(page, wcp->addr(), mmu::page_size);
             return mmu::write_pte(page, ptep, pte);
@@ -890,7 +902,7 @@ bool get(vfs_file* fp, off_t offset, mmu::hw_ptep<0> ptep, mmu::pt_element<0> pt
                     cached_page_arc* cp = find_in_cache(arc_read_cache, key);
                     if (cp) {
                         add_arc_read_mapping(cp, ptep);
-                        return mmu::write_pte(cp->addr(), ptep, mmu::pte_mark_cow(pte, true));
+                        return mmu::write_pte(cp->addr(), ptep, cache_pte(mmu::pte_mark_cow(pte, true)));
                     }
                 }
             } else {
@@ -899,7 +911,7 @@ bool get(vfs_file* fp, off_t offset, mmu::hw_ptep<0> ptep, mmu::pt_element<0> pt
                     cached_page* cp = find_in_cache(read_cache, key);
                     if (cp) {
                         add_read_mapping(cp, ptep);
-                        return mmu::write_pte(cp->addr(), ptep, mmu::pte_mark_cow(pte, true));
+                        return mmu::write_pte(cp->addr(), ptep, cache_pte(mmu::pte_mark_cow(pte, true)));
                     }
                 }
             }
@@ -929,12 +941,12 @@ bool get(vfs_file* fp, off_t offset, mmu::hw_ptep<0> ptep, mmu::pt_element<0> pt
         } while (ret != -1);
 
         // try to access a hole in a file, map by zero_page
-        return mmu::write_pte(zero_page, ptep, mmu::pte_mark_cow(pte, true));
+        return mmu::write_pte(zero_page, ptep, cache_pte(mmu::pte_mark_cow(pte, true)));
     }
 
     wcp->map(ptep);
 
-    return mmu::write_pte(wcp->addr(), ptep, mmu::pte_mark_cow(pte, !shared));
+    return mmu::write_pte(wcp->addr(), ptep, cache_pte(mmu::pte_mark_cow(pte, !shared)));
 }
 
 bool release(vfs_file* fp, void *addr, off_t offset, mmu::hw_ptep<0> ptep)
@@ -944,6 +956,11 @@ bool release(vfs_file* fp, void *addr, off_t offset, mmu::hw_ptep<0> ptep)
     hashkey key {st.st_dev, st.st_ino, offset};
 
     auto old = clear_pte(ptep);
+    if (old.empty()) {
+        // Someone else (a page-cache drop) cleared this slot after the caller
+        // read it, so @addr is a page-cache page that is not ours to free.
+        return false;
+    }
 
     // page is either in ARC cache or write cache or zero page or private page
 
@@ -982,6 +999,11 @@ bool release(vfs_file* fp, void *addr, off_t offset, mmu::hw_ptep<0> ptep)
         }
     }
 
+    // A page-cache PTE whose page is no longer cached was left behind by a
+    // drop that did not know about this slot; the frame is not ours.
+    if (old.sw_bit(mmu::pte_pagecache)) {
+        return false;
+    }
     // if a private page, caller will free it
     return addr != zero_page;
 }

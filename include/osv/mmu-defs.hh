@@ -96,6 +96,11 @@ enum {
 
 enum {
     pte_cow = 0,
+    // Software PTE bit tagging a leaf that maps a page-cache page (read cache,
+    // write cache or the zero page), installed by pagecache::get().  The page
+    // cache records the address of every such PTE so it can unmap the page;
+    // the bit tells pagecache::release() that the frame is not process memory.
+    pte_pagecache = 1,
 };
 
 /* flush tlb for the current processor */
