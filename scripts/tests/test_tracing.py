@@ -1,6 +1,7 @@
 from tests.testing import *
 import os
 import subprocess
+import socket
 
 arch = os.uname().machine
 def set_arch(_arch):
@@ -14,7 +15,13 @@ def tracing_smoke_test():
     if os.uname().machine != arch:
         run_args=['--arch', arch]
     path = '/this/path/does/not/exist'
-    guest = Guest(['--trace=vfs_*,net_packet*,sched_wait*', '--trace-backtrace', '-e', path],
+    # Use a free port for the guest's gdb server instead of run.py's default
+    # 1234, which another QEMU on this host may already hold.
+    with socket.socket() as s:
+        s.bind(('', 0))
+        gdb_port = s.getsockname()[1]
+    guest = Guest(['--trace=vfs_*,net_packet*,sched_wait*', '--trace-backtrace', '-e', path,
+        '--gdb', str(gdb_port)],
         hold_with_poweroff=True, show_output_on_error=False, scan_for_failed_to_load_object_error=False,
         run_py_args=run_args)
     try:
@@ -25,7 +32,7 @@ def tracing_smoke_test():
         if os.path.exists('tracefile'):
             os.remove('tracefile')
 
-        assert(subprocess.call([trace_script, 'extract']) == 0)
+        assert(subprocess.call([trace_script, 'extract', '--remote', '127.0.0.1:%d' % gdb_port]) == 0)
 
         summary_output = subprocess.check_output([trace_script, 'summary', '--timed']).decode()
         summary, timed_summary = summary_output.split('Timed tracepoints')
