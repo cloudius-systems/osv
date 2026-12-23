@@ -613,6 +613,10 @@ public:
     void for_each(Func f) {
         for_each<Func>(0, f);
     }
+    // Like for_each(), but visits the smallest ranges first: the order
+    // lists from order 0 upward, then the huge ranges from the smallest.
+    template<typename Func>
+    void for_each_smallest_first(Func f);
 
     bool empty() const {
         return _not_empty.none();
@@ -829,6 +833,16 @@ static size_t node_offset_within(uint64_t base, size_t size, int node)
     return best == end ? (size_t)-1 : (size_t)(best - base);
 }
 
+static bool node_has_memory(int node)
+{
+    for (auto& r : numa::memory_ranges()) {
+        if ((int)r.node == node) {
+            return true;
+        }
+    }
+    return false;
+}
+
 page_range* page_range_allocator::alloc_page_from_node(int node)
 {
     // Carve a single page physically on NUMA node `node` from the free lists.
@@ -844,9 +858,15 @@ page_range* page_range_allocator::alloc_page_from_node(int node)
     //
     // Best-effort: a linear scan over the free lists returning the first match,
     // and nullptr if the node has no free memory so the caller can fall back.
+    // Like alloc(page_size), the scan takes the smallest free ranges first, so
+    // that the large ranges alloc_huge_page() and malloc_large() need are
+    // broken up last.  A node that has no memory at all skips the scan.
+    if (!node_has_memory(node)) {
+        return nullptr;
+    }
     page_range* found = nullptr;
     size_t found_off = 0;   // byte offset of the on-node page within *found
-    for_each(0, [&] (page_range& pr) {
+    for_each_smallest_first([&] (page_range& pr) {
         auto base = mmu::virt_to_phys(static_cast<void*>(&pr));
         size_t off = node_offset_within(base, pr.size, node);
         if (off != (size_t)-1) {
@@ -968,6 +988,23 @@ void page_range_allocator::for_each(unsigned min_order, Func f)
             if (!f(pr)) {
                 return;
             }
+        }
+    }
+}
+
+template<typename Func>
+void page_range_allocator::for_each_smallest_first(Func f)
+{
+    for (unsigned order = 0; order < max_order; order++) {
+        for (auto& pr : _free[order]) {
+            if (!f(pr)) {
+                return;
+            }
+        }
+    }
+    for (auto& pr : _free_huge) {
+        if (!f(pr)) {
+            return;
         }
     }
 }
@@ -1376,13 +1413,19 @@ struct page_batch {
 // Single thread is created to help filling the L2-pool.
 class l2 {
 public:
-    l2()
-        : _max(sched::cpus.size() * (l1::max / page_batch::nr_pages))
+    // node == -1 is the node-agnostic global pool, used on single-node and
+    // non-NUMA systems.  node >= 0 is a per-NUMA-node pool serving the ncpus
+    // CPUs of that node, whose refill() prefers pages local to the node.
+    explicit l2(int node = -1, size_t ncpus = sched::cpus.size())
+        : _node(node)
+        , _max(ncpus * (l1::max / page_batch::nr_pages))
         , _nr(0)
         , _watermark_lo(_max * 1 / 4)
         , _watermark_hi(_max * 3 / 4)
         , _stack(_max)
-        , _fill_thread(sched::thread::make([=] { fill_thread(); }, sched::thread::attr().name("page_pool_l2")))
+        , _fill_thread(sched::thread::make([=] { fill_thread(); },
+              sched::thread::attr().name(node < 0 ? std::string("page_pool_l2") :
+                  "page_pool_l2_" + std::to_string(node))))
     {
        _fill_thread->start();
     }
@@ -1459,6 +1502,7 @@ public:
     void dec_nr() { _nr.fetch_sub(1, std::memory_order_relaxed); }
 
 private:
+    int _node;
     size_t _max;
     std::atomic<size_t> _nr;
     size_t _watermark_lo;
@@ -1468,17 +1512,14 @@ private:
 };
 
 std::atomic<unsigned int> l1_initialized_cnt{};
+static void smp_allocator_ready();
 PERCPU(l1*, percpu_l1);
 static sched::cpu::notifier _notifier([] () {
     *percpu_l1 = new l1(sched::cpu::current());
     if (++l1_initialized_cnt == sched::cpus.size()) {
         l1_pool_stats.resize(sched::cpus.size());
     }
-    // N per-cpu threads for L1 page pool, 1 thread for L2 page pool
-    // Switch to smp_allocator only when all the N + 1 threads are ready
-    if (smp_allocator_cnt++ == sched::cpus.size()) {
-        smp_allocator = true;
-    }
+    smp_allocator_ready();
 });
 static inline l1& get_l1()
 {
@@ -1486,6 +1527,55 @@ static inline l1& get_l1()
 }
 
 class l2 global_l2;
+
+// Per-NUMA-node L2 pools.  On a single-node or non-NUMA system node_l2 stays
+// empty and every CPU uses global_l2.  On a multi-node system each node with
+// CPUs gets its own L2, sized for its own CPUs, whose refill() prefers pages
+// local to the node; each CPU draws from its node's pool, and global_l2 stays
+// empty.  A drained node falls back to any page.
+static std::vector<l2*> node_l2;
+
+static void init_node_l2_pools()
+{
+    if (!numa::available() || numa::nr_nodes() <= 1) {
+        return;
+    }
+    // A CPU the firmware does not place is on node 0, as node_of_cpu() says.
+    std::vector<size_t> ncpus(numa::nr_nodes());
+    for (auto* c : sched::cpus) {
+        ncpus[numa::node_of_cpu(c->id)]++;
+    }
+    node_l2.resize(numa::nr_nodes());
+    for (unsigned n = 0; n < numa::nr_nodes(); n++) {
+        if (ncpus[n]) {
+            node_l2[n] = new l2(int(n), ncpus[n]);
+        }
+    }
+}
+
+// Each of the N per-CPU L1 notifiers and the global L2 fill thread calls this
+// once.  The last of the N + 1 creates the per-node pools, so the first SMP
+// allocation already draws node-local pages, and switches on smp_allocator.
+static void smp_allocator_ready()
+{
+    if (smp_allocator_cnt++ == sched::cpus.size()) {
+        init_node_l2_pools();
+        // A CPU that sees smp_allocator set goes on to read node_l2, so the
+        // compiler must not move the last node_l2 store below this one.
+        std::atomic_thread_fence(std::memory_order_release);
+        smp_allocator = true;
+    }
+}
+
+// Return the L2 pool for the calling CPU's NUMA node, or the global pool when
+// per-node pools are not in use.  Every CPU's node has a pool.
+static inline l2& get_l2()
+{
+    if (node_l2.empty()) {
+        return global_l2;
+    }
+    return *node_l2[numa::node_of_cpu(sched::cpu::current()->id)];
+}
 
 // Percpu thread for L1 page pool
 void l1::fill_thread()
@@ -1525,7 +1615,8 @@ void l1::refill()
     SCOPE_LOCK(preempt_lock);
     auto& pbuf = get_l1();
     if (pbuf.nr + page_batch::nr_pages < pbuf.max / 2) {
-        auto* pb = global_l2.alloc_page_batch();
+        auto& l2pool = get_l2();
+        auto* pb = l2pool.alloc_page_batch();
         if (pb) {
             // Other threads might have filled the array while we waited for
             // the page batch.  Make sure there is enough room to add the pages
@@ -1535,7 +1626,7 @@ void l1::refill()
                     pbuf.push(page);
                 }
             } else {
-                global_l2.free_page_batch(pb);
+                l2pool.free_page_batch(pb);
             }
         }
     }
@@ -1556,7 +1647,7 @@ void l1::unfill()
         for (size_t i = 0 ; i < page_batch::nr_pages; i++) {
             pb->pages[i] = pbuf.pop();
         }
-        global_l2.free_page_batch(pb);
+        get_l2().free_page_batch(pb);
     }
 }
 
@@ -1602,11 +1693,16 @@ bool l1::free_page_local(void* v)
 // Global thread for L2 page pool
 void l2::fill_thread()
 {
-    if (smp_allocator_cnt++ == sched::cpus.size()) {
-        smp_allocator = true;
+    if (_node < 0) {
+        smp_allocator_ready();
     }
 
     sched::thread::wait_until([] {return smp_allocator;});
+    if (_node < 0 && !node_l2.empty()) {
+        // The per-node pools serve every CPU; filling this one would only hold
+        // pages that no CPU takes.
+        return;
+    }
     for (;;) {
         sched::thread::wait_for([=] {
                 auto nr = get_nr();
@@ -1637,8 +1733,19 @@ void l2::refill()
                 reclaimer_thread.wait_for_memory(mmu::page_size);
             }
             size_t got = 0;
+            // Prefer pages local to this pool's node.  Once the node has none
+            // left, take any page for the rest of the batch rather than scan
+            // the free lists again for each one.
+            bool local = _node >= 0;
             for (; got < page_batch::nr_pages; got++) {
-                page_range *pr = free_page_ranges.alloc(page_size);
+                page_range *pr = nullptr;
+                if (local) {
+                    pr = free_page_ranges.alloc_page_from_node(_node);
+                    local = pr != nullptr;
+                }
+                if (!pr) {
+                    pr = free_page_ranges.alloc(page_size);
+                }
                 if (!pr) {
                     // Out of memory mid-batch. A page_batch is only usable
                     // when completely filled: the last slot doubles as the
@@ -1703,9 +1810,26 @@ void l2::free_batch(page_batch& batch)
 }
 
 namespace stats {
+    // With per-node pools in use, global_l2 serves no CPU and holds nothing,
+    // so report the node pools' sum instead.
     void get_global_l2_stats(pool_stats &stats)
     {
-        page_pool::global_l2.stats(stats);
+        if (page_pool::node_l2.empty()) {
+            page_pool::global_l2.stats(stats);
+            return;
+        }
+        stats = {};
+        for (auto* pool : page_pool::node_l2) {
+            if (!pool) {
+                continue;
+            }
+            pool_stats node_stats;
+            pool->stats(node_stats);
+            stats._max += node_stats._max;
+            stats._nr += node_stats._nr;
+            stats._watermark_lo += node_stats._watermark_lo;
+            stats._watermark_hi += node_stats._watermark_hi;
+        }
     }
 
     void get_l1_stats(unsigned int cpu_id, pool_stats &stats)
@@ -1881,11 +2005,9 @@ void* alloc_page()
 //
 // This is a best-effort node-preferring hint that the scheduler and
 // mbind/set_mempolicy can build on.  It only sees memory still held by the
-// global page-range allocator: OSv drains much of physical memory into per-CPU
-// L1/L2 pools that are not (yet) node-partitioned, so once a node's global
-// ranges are exhausted this falls back.  Full per-node pools are future work;
-// this step places the page on the node while the global allocator still
-// holds free memory there, and otherwise falls back instead of failing.
+// global page-range allocator, not the pages cached in the per-CPU L1 and the
+// L2 pools, so once a node's global ranges are exhausted this falls back
+// instead of failing.
 void* alloc_page_on_node(int node)
 {
     if (node < 0 || !numa::available() || (unsigned)node >= numa::nr_nodes()) {

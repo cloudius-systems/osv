@@ -16,6 +16,7 @@ import tests.test_tracing as test_tracing
 import tests.test_zfs_arc_max as test_zfs_arc_max
 import tests.test_idle_spin_max as test_idle_spin_max
 import tests.test_uid as test_uid
+import tests.test_numa_l2 as test_numa_l2
 
 from operator import attrgetter
 from tests.testing import *
@@ -435,6 +436,7 @@ if __name__ == "__main__":
     test_zfs_arc_max.set_arch(cmdargs.arch)
     test_idle_spin_max.set_arch(cmdargs.arch)
     test_uid.set_arch(cmdargs.arch)
+    test_numa_l2.set_arch(cmdargs.arch)
 
     disabled_list.extend(cmdargs.disabled_list)
     main()
