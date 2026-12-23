@@ -7,10 +7,10 @@
 
 // Correctness stress, not a benchmark.  Runs in a directory on ext4, /tmp by
 // default, which is on the root file system of an fs=ext image.
-// Deterministic delayed-worker coverage is in tst-ext4-workers.py.
 #include <atomic>
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include <fcntl.h>
 #include <string>
 #include <thread>
@@ -86,6 +86,35 @@ int main(int argc, char** argv)
         }
         printf("PASS concurrent read/%s and block reuse\n", remove ? "unlink" : "truncate");
     }
+    // Close a file while its read-ahead fills are in flight, so the release
+    // of the vnode frees the ring, then allocate memory of the ring's size
+    // and check, after the fills would have finished, that no fill wrote it.
+    int fd = open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0600);
+    assert(fd >= 0);
+    assert(write(fd, data.data(), data.size()) == ssize_t(data.size()));
+    assert(close(fd) == 0);
+    for (unsigned round = 0; round < 50; ++round) {
+        fd = open(path.c_str(), O_RDONLY);
+        assert(fd >= 0);
+        std::vector<char> buf(4096);
+        for (size_t off = 0; off < 3 * buf.size(); off += buf.size()) {
+            assert(pread(fd, buf.data(), buf.size(), off) == ssize_t(buf.size()));
+            assert(memcmp(buf.data(), data.data() + off, buf.size()) == 0);
+        }
+        assert(close(fd) == 0);
+        std::vector<std::vector<char>> poison;
+        for (unsigned i = 0; i < 8; ++i) {
+            poison.emplace_back(window, char(0xa5));
+        }
+        usleep(20000);
+        for (auto& p : poison) {
+            for (char c : p) {
+                assert(c == char(0xa5));
+            }
+        }
+    }
+    assert(unlink(path.c_str()) == 0);
+    puts("PASS close with read-ahead fills in flight");
     puts("PASS ext4 lifecycle complete");
     return 0;
 }
