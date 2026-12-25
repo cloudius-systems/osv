@@ -398,8 +398,13 @@ struct mark_smp_allocator_intialized {
         // Our malloc() is very coarse so allocate all the queues in one large buffer.
         // We allocate at least one page because current implementation of aligned_alloc()
         // is not capable of ensuring aligned allocation for small allocations.
-        auto buf = aligned_alloc(alignof(garbage_sink),
-                    std::max(page_size, sizeof(garbage_sink) * ncpus * ncpus));
+        // Keep the queues in the linear map: from about 105 CPUs the buffer
+        // reaches 2 MiB, and aligned_alloc() would then mmap it in the
+        // application address range, where fork() makes it copy-on-write
+        // and a cross-CPU free (preemption disabled) faults on it.
+        auto buf = alloc_phys_contiguous_aligned(
+                    std::max(page_size, sizeof(garbage_sink) * ncpus * ncpus),
+                    alignof(garbage_sink));
         pcpu_free_list = new garbage_sink**[ncpus];
         for (auto i = 0U; i < ncpus; i++) {
             pcpu_free_list[i] = new garbage_sink*[ncpus];
@@ -1045,6 +1050,17 @@ static void* malloc_large(size_t size, size_t alignment, bool block = true, bool
     }
     size += offset;
     size = align_up(size, page_size);
+
+#if CONF_fork
+    // malloc()'s heap is kernel memory, which every address space shares;
+    // fork() copies only the application's mappings.  So never map a block
+    // with map_anon() in the application range, which fork() clones
+    // copy-on-write: take it from the linear map, waiting for a contiguous
+    // range if need be.  ZFS's ARC hash table is such a block: copied, a
+    // fork child's ZFS writes linked headers into its own copy, and
+    // txg_sync, walking the original, dereferenced NULL.
+    contiguous = true;
+#endif
 
     // Use mmap if requested memory greater than "huge page" size
     // and does not need to be contiguous
