@@ -8,7 +8,8 @@
 // Measure how much of a file a ZFS root caches.  Run with one argument:
 //   create  write a 192 MiB file of incompressible data;
 //   read    read it three times, so that the ARC caches as much of it as its
-//           ceiling allows, then print how much free memory the reads used;
+//           ceiling allows, wait for the ARC to trim itself to its ceiling,
+//           then print how much free memory the reads used;
 //   delete  remove it.
 // scripts/tests/test_zfs_arc_max.py creates the file in one boot, reads it in
 // fresh boots (a cold cache) with and without --zfs-arc-max, and deletes it
@@ -80,6 +81,11 @@ static int read_file()
         }
     }
     close(fd);
+    // While the file is read, the ARC may grow past its ceiling: it allocates
+    // a new buffer when it finds none it may reuse, and it skips buffers still
+    // being read or prefetched less than a second ago. Its reclaim thread,
+    // which runs once a second, then trims it back. Give that thread time.
+    sleep(2);
     unsigned long long after = free_bytes();
     printf("arc-probe size=%zu used=%lld\n", file_size, (long long)before - (long long)after);
     return 0;
