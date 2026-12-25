@@ -211,13 +211,13 @@ class timed_trace_producer(object):
         self.last_time = None
 
     def __call__(self, sample):
-        if not sample.time:
+        if sample.time is None:
             return
 
         if not sample.cpu in self.earliest_trace_per_cpu:
             self.earliest_trace_per_cpu[sample.cpu] = sample
 
-        if not self.last_time:
+        if self.last_time is None:
             self.last_time = sample.time
         else:
             self.last_time = max(self.last_time, sample.time)
