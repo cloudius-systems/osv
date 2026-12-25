@@ -21,10 +21,20 @@ for required in jq curl; do
 	fi
 done
 
+# Unauthenticated GitHub API requests are limited to 60 an hour, so
+# authenticate: with $GITHUB_LOGIN and $GITHUB_TOKEN if both are set,
+# otherwise with the token that "gh auth token" prints, if any.
+GH_AUTH_TOKEN=
+if [[ -z "$GITHUB_LOGIN" || -z "$GITHUB_TOKEN" ]] && type gh >& /dev/null; then
+    GH_AUTH_TOKEN=$(gh auth token --hostname github.com 2> /dev/null || true)
+fi
+
 curl() {
     local opts=()
     if [[ -n "$GITHUB_LOGIN" && -n "$GITHUB_TOKEN" ]]; then
         opts+=(--user "${GITHUB_LOGIN}:${GITHUB_TOKEN}")
+    elif [[ -n "$GH_AUTH_TOKEN" ]]; then
+        opts+=(--header "Authorization: Bearer ${GH_AUTH_TOKEN}")
     fi
     command curl "${opts[@]}" "$@"
 }
