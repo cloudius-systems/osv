@@ -80,6 +80,14 @@ $(out)/tests/tst-reloc.so: $(src)/tests/tst-reloc.c
 
 $(out)/tests/lib-circular-reloc1.so: $(src)/tests/lib-circular-reloc1.cc
 $(out)/tests/lib-circular-reloc2.so: $(src)/tests/lib-circular-reloc2.cc
+
+# tst-fork-vislookup is LINKED against libforksym.so so its forksym_fn_* calls
+# go through the executable PLT (lazy resolve in a forked child).
+$(out)/tests/tst-fork-vislookup.so: \
+		$(out)/tests/tst-fork-vislookup.o \
+		$(out)/tests/libforksym.so
+	$(call quiet, cd $(out); $(CXX) $(CXXFLAGS) $(LDFLAGS) -shared -o $@ tests/tst-fork-vislookup.o $(LIBS) tests/libforksym.so, LD tests/tst-fork-vislookup.so)
+
 $(out)/tests/tst-elf-circular-reloc.so: \
 		$(out)/tests/tst-elf-circular-reloc.o \
 		$(out)/tests/lib-circular-reloc1.so \
@@ -190,6 +198,21 @@ tests := tst-iovcnt-guard.so tst-pthread.so misc-ramdisk.so tst-vblk.so tst-blk-
 	misc-ctxsw.so tst-read.so tst-symlink.so tst-openat.so \
 	tst-eventfd.so tst-remove.so misc-wake.so tst-epoll.so misc-lfring.so \
 	tst-sig-dfl-ignore.so \
+	tst-pgfork.so tst-fork-preempt.so \
+	tst-fork-cow-lost-write.so \
+	tst-fork-pltgot.so \
+	tst-fork-symlookup.so \
+	tst-fork-vislookup.so \
+	libforksym.so \
+	tst-fork-child-mmap.so \
+	tst-fork-socket.so \
+	tst-fork-conn-socket.so \
+	tst-fork-overlap-sockets.so \
+	tst-cow-range-cover.so \
+	tst-fork-fdleak.so \
+	tst-fork-arena-freelist.so \
+	tst-reaper-unblocked.so \
+	tst-fork-wait-teardown.so \
 	misc-fsx.so tst-sleep.so tst-resolve.so tst-except.so \
 	misc-tcp-sendonly.so tst-tcp-nbwrite.so misc-tcp-hash-srv.so \
 	misc-loadbalance.so misc-scheduler.so tst-console.so tst-app.so \
@@ -265,6 +288,7 @@ internal-api-tests += misc-idle-spin.so
 tests += tst-uid.so
 tests += tst-clearenv.so
 tests += tst-ipv6-nd6-race.so
+internal-api-tests += tst-reaper-unblocked.so
 
 ifeq ($(arch),aarch64)
 tests += tst-aarch64-dc-cvau.so
@@ -353,6 +377,7 @@ tests += misc-tcp-syncache-flood.so
 tests += tst-umount-vget.so
 tests += tst-signalfd.so
 tests += tst-fstat-special.so
+tests += lib-fork-atfork.so
 tests += tst-locale-builtin.so
 tests += tst-locale-ctype.so
 tests += misc-ctype-dump.so
@@ -367,6 +392,31 @@ tests += tst-rename-dentry-path.so
 tests += tst-fchdir.so
 tests += tst-locale-messages.so
 tests += tst-locale-collate.so
+tests += tst-fork.so
+tests += tst-fork-resume.so
+tests += tst-fork-ramfs.so
+tests += tst-fork-atfork.so
+tests += tst-execve.so
+tests += payload-exit7.so
+tests += tst-fork-exec-closefds.so
+tests += tst-fork-cow.so
+tests += tst-fork-deep.so
+tests += tst-fork-fs-io.so
+tests += tst-fork-file-mmap.so
+tests += tst-fork-pagecache-ptes.so
+internal-api-tests += tst-fork-pagecache-ptes.so
+tests += tst-fork-xcpu-free.so
+internal-api-tests += tst-fork-xcpu-free.so
+tests += tst-fork-vma-split.so
+tests += tst-fork-hugepage-exit.so
+tests += tst-fork-arena-churn.so
+internal-api-tests += tst-fork-arena-churn.so
+tests += tst-fork-arena-big.so
+internal-api-tests += tst-fork-arena-big.so
+tests += tst-fork-pthread-self.so
+tests += tst-fork-nested.so
+tests += tst-fork-shared-ro.so
+tests += tst-fork-stack-reshare.so
 internal-api-tests += tst-random-flush.so
 tests += tst-umount-release.so
 internal-api-tests += tst-umount-release.so

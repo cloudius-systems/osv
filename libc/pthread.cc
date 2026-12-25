@@ -30,6 +30,8 @@
 #include <api/time.h>
 #include <osv/rwlock.h>
 #include <osv/export.h>
+#include <osv/fork_arena.hh>
+#include <osv/kernel_config_fork.h>
 #include <osv/kernel_config_lazy_stack.h>
 #include <osv/kernel_config_lazy_stack_invariant.h>
 #include <osv/kernel_config_threads_default_pthread_stack_size.h>
@@ -89,6 +91,13 @@ namespace pthread_private {
     public:
         explicit pthread(void *(*start)(void *arg), void *arg, sigset_t sigset,
             const thread_attr* attr);
+#if CONF_fork
+        // For a thread that pthread_create() did not make (a fork child):
+        // refers to @t without owning it.
+        explicit pthread(sched::thread *t) : _retval(nullptr), _thread(t) {}
+        ~pthread() { if (_borrowed) { _thread.release(); } }
+        bool _borrowed = false;
+#endif
         void start();
         static pthread* from_libc(pthread_t p);
         pthread_t to_libc();
@@ -185,6 +194,22 @@ namespace pthread_private {
         return reinterpret_cast<pthread_t>(this);
     }
 
+#if CONF_fork
+    // Free a fork child's pthread object (see __osv_fork_child_start) when
+    // its thread exits.
+    void __attribute__((constructor)) pthread_register_borrowed_notifier()
+    {
+        sched::thread::register_exit_notifier([] {
+            auto p = current_pthread ? pthread::from_libc(current_pthread) : nullptr;
+            if (p && p->_borrowed) {
+                current_pthread = 0;
+                fork_arena::kernel_heap_scope kh;
+                delete p;
+            }
+        });
+    }
+#endif
+
     thread_attr* from_libc(pthread_attr_t* a)
     {
         return reinterpret_cast<thread_attr*>(a);
@@ -270,16 +295,99 @@ int pthread_key_create(pthread_key_t* key, void (*dtor)(void*))
     return 0;
 }
 
-int pthread_atfork(void (*prepare)(void), void (*parent)(void),
-                   void (*child)(void))
+// atfork handlers registered via pthread_atfork()/__register_atfork().  glibc
+// and musl register these internally, so fork() must run them.  fork() in
+// libc/process/fork.cc runs the prepare handlers before it creates the child
+// and the parent handlers after.  It does not run the child handlers: a mutex
+// that a prepare handler locked is copied into the child locked, owned by the
+// parent's forking thread, which the child is not (see documentation/fork.md).
+namespace {
+struct atfork_entry {
+    void (*prepare)(void);
+    void (*parent)(void);
+    void (*child)(void);
+    void *dso;          // the registering object's __dso_handle
+};
+mutex atfork_lock;
+std::vector<atfork_entry> atfork_handlers;
+}
+
+extern "C" void __osv_run_atfork_prepare()
 {
-    return 0;
+    // POSIX: prepare handlers run in LIFO (reverse registration) order.
+    SCOPE_LOCK(atfork_lock);
+    for (auto it = atfork_handlers.rbegin(); it != atfork_handlers.rend(); ++it) {
+        if (it->prepare) it->prepare();
+    }
+}
+extern "C" void __osv_run_atfork_parent()
+{
+    SCOPE_LOCK(atfork_lock);
+    for (auto &h : atfork_handlers) {
+        if (h.parent) h.parent();
+    }
+}
+extern "C" void __osv_fork_child_start()
+{
+#if CONF_fork
+    // The fork child is a new thread that pthread_create() did not make, so
+    // pthread_self() would be null and every pthread_*() call on it would
+    // fault.  Give it a pthread object for its own thread, freed at its exit.
+    {
+        fork_arena::kernel_heap_scope kh;
+        auto p = new pthread(sched::thread::current());
+        p->_borrowed = true;
+        current_pthread = p->to_libc();
+    }
+#endif
 }
 
 extern "C" int register_atfork(void (*prepare)(void), void (*parent)(void),
                                 void (*child)(void), void *__dso_handle)
 {
+    SCOPE_LOCK(atfork_lock);
+    atfork_handlers.push_back({prepare, parent, child, __dso_handle});
     return 0;
+}
+
+// A program linked against OSv's libc calls this; a glibc-linked one calls
+// __register_atfork() through glibc's own copy of pthread_atfork().  There is
+// no __dso_handle here, so the entry is tied to the object that holds one of
+// its handlers, and forget_atfork() drops it when any of its handlers' objects
+// is unloaded.
+int pthread_atfork(void (*prepare)(void), void (*parent)(void),
+                   void (*child)(void))
+{
+    void (*any)(void) = prepare ? prepare : parent ? parent : child;
+    if (!any) {
+        return 0;
+    }
+    return register_atfork(prepare, parent, child, reinterpret_cast<void*>(any));
+}
+
+namespace pthread_private {
+
+// Drop the handlers that the object occupying [start, end) registered, as
+// glibc's dlclose() does through __unregister_atfork(): their code goes away
+// with the object, and a later object can be loaded at the same addresses.
+// A shared object or PIE passes its own __dso_handle, which lies in its data,
+// so in that range; a position-dependent executable passes null, and its range
+// starts at 0.  An entry is dropped too if any of its handlers lies in the
+// range, since a handler need not be in the object that registered it.
+void forget_atfork(const void *start, const void *end)
+{
+    auto in = [&](const void *p) { return p && p >= start && p < end; };
+    SCOPE_LOCK(atfork_lock);
+    atfork_handlers.erase(std::remove_if(atfork_handlers.begin(), atfork_handlers.end(),
+            [&](const atfork_entry &h) {
+                return (h.dso >= start && h.dso < end) ||
+                       in(reinterpret_cast<const void*>(h.prepare)) ||
+                       in(reinterpret_cast<const void*>(h.parent)) ||
+                       in(reinterpret_cast<const void*>(h.child));
+            }),
+        atfork_handlers.end());
+}
+
 }
 
 extern "C" {
