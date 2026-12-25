@@ -19,7 +19,7 @@ bool run_elf(int argc, char** argv, int *return_code)
     } catch (...) {
         return false;
     }
-    cancel_this_thread_alarm();
+    cancel_thread_alarm(sched::thread::current());
     return (true);
 }
 
