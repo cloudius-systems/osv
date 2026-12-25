@@ -112,6 +112,8 @@ __FBSDID("$FreeBSD: stable/9/sys/netinet6/udp6_usrreq.c 243586 2012-11-27 01:59:
 #include <bsd/sys/netinet6/scope6_var.h>
 
 #include <osv/kernel_config_networking_dhcp6.h>
+#include <osv/fork_arena.hh>
+#include <osv/kernel_config_fork.h>
 #if CONF_networking_dhcp6
 extern "C" int dhcp6_hook_rx_at(struct mbuf* m, int off);
 #endif
@@ -863,7 +865,12 @@ udp6_attach(struct socket *so, int proto, struct thread *td)
 	KASSERT(inp == NULL, ("udp6_attach: inp != NULL"));
 
 	INP_INFO_WLOCK(&V_udbinfo);
-	inp = new inpcb(so, &V_udbinfo);
+	{
+#if CONF_fork
+		fork_arena::kernel_heap_scope _inp_kh;  // PCB shared across ASes; keep off COW arena
+#endif
+		inp = new inpcb(so, &V_udbinfo);
+	}
 	if (!inp) {
 		INP_INFO_WUNLOCK(&V_udbinfo);
 		return (ENOMEM);
