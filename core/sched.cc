@@ -1417,11 +1417,11 @@ osv::application *thread::current_app() {
 
 thread::~thread()
 {
-    cancel_this_thread_alarm();
-
     if (!_attr._detached) {
         join();
     }
+    // The thread has ended, so it cannot arm a timer again.
+    cancel_thread_alarm(this);
     WITH_LOCK(thread_map_mutex) {
         thread_map.erase(_id);
         total_app_time_exited += _total_cpu_time;
