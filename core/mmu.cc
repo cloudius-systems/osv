@@ -243,6 +243,10 @@ bool change_perm(hw_ptep<N> ptep, unsigned int perm)
         (pte.writable() ? perm_write : 0) |
         (pte.executable() ? perm_exec : 0);
 
+    // Note that a COW page stays read-only whatever the caller allows, so
+    // that a write to it faults and gets its copy; that alone must not make
+    // it a page without access.
+    bool no_access = !perm;
     if (pte_is_cow(pte)) {
         perm &= ~perm_write;
     }
@@ -254,7 +258,7 @@ bool change_perm(hw_ptep<N> ptep, unsigned int perm)
     pte.set_valid(true);
     pte.set_writable(perm & perm_write);
     pte.set_executable(perm & perm_exec);
-    pte.set_rsvd_bit(0, !perm);
+    pte.set_rsvd_bit(0, no_access);
     ptep.write(pte);
 
 #ifdef __x86_64__
