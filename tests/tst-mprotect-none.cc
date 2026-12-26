@@ -14,8 +14,9 @@
 // page table entry that holds the page: a 4K page, a 2M page, a 4K page
 // split out of a 2M page, 4K and 2M pages populated by mmap() itself, and a
 // page of a shared file mapping.  One more gives access back to a 4K page
-// inside a protected 2M page.  The last case checks that munmap() frees
-// memory that is PROT_NONE.
+// inside a protected 2M page.  The last two cases check that
+// mprotect(PROT_WRITE) does not take all access away from a page that is
+// mapped copy-on-write, and that munmap() frees memory that is PROT_NONE.
 //
 // To compile this test on Linux, use:
 // g++ -O2 -o tst-mprotect-none tests/tst-mprotect-none.cc
@@ -239,6 +240,44 @@ static void test_shared_file()
     }
 }
 
+// A page of a private file mapping that a read populated is mapped
+// copy-on-write: read-only for now, whatever the mapping allows.  When
+// mprotect() then allows writes only, the page has no permission left that
+// its page table entry can show, but it is not a page without access: a
+// write must get its private copy.
+static void test_cow_write_only()
+{
+    const std::string what = "copy-on-write page made write-only";
+    const char *path = "/tmp/tst-mprotect-none-cow";
+    char data[page];
+    fill(data, page);
+    int fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0644);
+    bool ok = fd >= 0 && write(fd, data, page) == (ssize_t) page;
+    char *p = ok ? (char*) mmap(NULL, page, PROT_READ, MAP_PRIVATE, fd, 0)
+                 : (char*) MAP_FAILED;
+    report(p != MAP_FAILED, what + ": mmap");
+    if (p != MAP_FAILED) {
+        report(intact(p, page), what + ": contents before");
+        report(mprotect(p, page, PROT_WRITE) == 0, what + ": mprotect(PROT_WRITE)");
+        report(!faults([p] { *(volatile char*)(p + 600) = ~pattern(600); }),
+               what + ": a write succeeds");
+        bool kept = mprotect(p, page, PROT_READ) == 0 &&
+                    (unsigned char) p[600] == (unsigned char) ~pattern(600);
+        if (kept) {
+            p = (char*) mmap(p, page, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, 0);
+            kept = p != MAP_FAILED && intact(p, page);
+        }
+        report(kept, what + ": the write stays private");
+        if (p != MAP_FAILED) {
+            munmap(p, page);
+        }
+    }
+    if (fd >= 0) {
+        close(fd);
+        unlink(path);
+    }
+}
+
 // Populate, protect and unmap more memory than a test guest has (4G in
 // all, in 4M mappings).  If munmap() did not free the pages of a PROT_NONE
 // mapping, this would run out of memory.
@@ -271,6 +310,7 @@ int main(int argc, char **argv)
     test_populate(page, "MAP_POPULATE 4K page");
     test_populate(2 * huge, "MAP_POPULATE 2M page");
     test_shared_file();
+    test_cow_write_only();
     test_munmap_frees();
 
     printf("SUMMARY: %d tests, %d failures\n", tests, failures);
