@@ -357,6 +357,7 @@ tests += tst-locale-builtin.so
 tests += tst-locale-ctype.so
 tests += misc-ctype-dump.so
 tests += tst-mmap-cow.so
+tests += tst-pagecache-cow-mt.so
 tests += tst-locale-data.so
 tests += tst-locale-numeric.so
 tests += misc-locale-dump.so
