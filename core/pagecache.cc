@@ -530,6 +530,14 @@ void map_arc_buf(hashkey *key, arc_buf_t* ab, void *page)
 {
     trace_map_arc_buf(ab, page);
     SCOPE_LOCK(arc_read_lock);
+    // Two threads that fault on the same page can both read it in, because
+    // get() drops write_lock meanwhile, and the second one finds the page
+    // already cached.  Leave no trace of it then: a cached_page_arc
+    // registers itself with the ARC buffer when constructed, and one that the
+    // read cache doesn't hold would keep the buffer looking mapped.
+    if (arc_read_cache.count(*key)) {
+        return;
+    }
     cached_page_arc* pc = new cached_page_arc(*key, page, ab);
     arc_read_cache.emplace(*key, pc);
     (*arc_share_buf_fun)(ab);
