@@ -377,6 +377,8 @@ tests += tst-blk-inflight.so
 internal-api-tests += tst-blk-inflight.so
 tests += tst-pagecache-ptes.so
 internal-api-tests += tst-pagecache-ptes.so
+tests += tst-pagecache-arc-map.so
+internal-api-tests += tst-pagecache-arc-map.so
 tests += tst-safe-load.so
 internal-api-tests += tst-safe-load.so
 
