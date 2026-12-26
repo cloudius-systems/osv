@@ -367,6 +367,7 @@ tests += tst-rename-dentry-path.so
 tests += tst-fchdir.so
 tests += tst-locale-messages.so
 tests += tst-locale-collate.so
+tests += tst-mprotect-none.so
 internal-api-tests += tst-random-flush.so
 tests += tst-umount-release.so
 internal-api-tests += tst-umount-release.so
