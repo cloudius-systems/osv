@@ -58,12 +58,15 @@ static void handle_access_flag_fault(exception_frame *ef, u64 addr) {
     // Read leaf PTE
     auto leaf_pte = l0_ptep.read();
 
-    leaf_pte.set_accessed(true);
+    auto new_pte = leaf_pte;
+    new_pte.set_accessed(true);
     if (mmu::is_page_fault_write(ef->esr)) {
-        leaf_pte.set_dirty(true);
+        new_pte.set_dirty(true);
     }
 
-    l0_ptep.write(leaf_pte);
+    // If another CPU changed the entry since it was read here, keep the
+    // change: the faulting access is retried against the new entry.
+    l0_ptep.compare_exchange(leaf_pte, new_pte);
     mmu::synchronize_page_table_modifications();
 }
 
