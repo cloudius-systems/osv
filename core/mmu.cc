@@ -180,10 +180,11 @@ phys virt_to_phys(void *virt)
     }
 #endif
 
-    // For VMA-mapped addresses (below phys_mem), walk the page table.
-    // This handles e.g. malloc_large fallback allocations used as DMA
-    // buffers when physical memory is fragmented.
-    if (reinterpret_cast<uintptr_t>(virt) < reinterpret_cast<uintptr_t>(phys_mem)) {
+    // For VMA-mapped addresses (below phys_mem) and the large malloc area,
+    // walk the page table.  This handles e.g. malloc_large fallback
+    // allocations used as DMA buffers when physical memory is fragmented.
+    if (reinterpret_cast<uintptr_t>(virt) < reinterpret_cast<uintptr_t>(phys_mem) ||
+        in_large_malloc_area(virt)) {
         return virt_to_phys_pt(virt);
     }
     return reinterpret_cast<uintptr_t>(virt) & (mem_area_size - 1);
@@ -1607,7 +1608,7 @@ bool is_linear_mapped(const void *addr, size_t size)
     if ((addr >= elf_start) && (addr + size <= elf_start + elf_size)) {
         return true;
     }
-    return addr >= phys_mem;
+    return addr >= phys_mem && !in_large_malloc_area(addr);
 }
 
 // Checks if the entire given memory region is mmap()ed (in vma_list).
@@ -2389,7 +2390,8 @@ error mincore(const void *addr, size_t length, unsigned char *vec)
     char *end = align_up((char *)addr + length, page_size);
     char tmp;
     SCOPE_LOCK(vma_list_mutex.for_read());
-    if (!is_linear_mapped(addr, length) && !ismapped(addr, length)) {
+    if (!is_linear_mapped(addr, length) && !in_large_malloc_area(addr) &&
+        !ismapped(addr, length)) {
         return make_error(ENOMEM);
     }
     for (char *p = (char *)addr; p < end; p += page_size) {
@@ -2438,5 +2440,5 @@ std::string procfs_maps()
 
 extern "C" bool is_linear_mapped(const void *addr)
 {
-    return addr >= mmu::phys_mem;
+    return addr >= mmu::phys_mem && !mmu::in_large_malloc_area(addr);
 }
