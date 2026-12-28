@@ -1303,14 +1303,14 @@ private:
                     // mark ARC buffers as accessed when we have 1024 of them
                     if (!(cleared % 1024)) {
                         DROP_LOCK(arc_read_lock) {
-                            flush = mark_accessed(accessed);
+                            flush |= mark_accessed(accessed);
                         }
                     }
                 }
             }
 
             // mark leftovers ARC buffers as accessed
-            flush = mark_accessed(accessed);
+            flush |= mark_accessed(accessed);
 
             if (flush) {
                 mmu::flush_tlb_all();
