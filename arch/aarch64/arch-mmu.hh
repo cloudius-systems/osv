@@ -52,11 +52,18 @@ public:
 };
 
 
+// A leaf entry that maps a page but allows no access to it (PROT_NONE) has
+// bit 0 clear, so that every access to the page faults, and this bit set
+// instead, so that valid() and large() still tell what it maps.  The
+// hardware ignores all the other bits of an entry whose bit 0 is clear, so
+// the mark takes none of the bits reserved for software use (55-58).
+constexpr u64 pte_no_access = 1ul << 59;
+
 /* common interface implementation */
 template<int N>
 inline bool pt_element_common<N>::empty() const { return !x; }
 template<int N>
-inline bool pt_element_common<N>::valid() const { return x & 0x1; }
+inline bool pt_element_common<N>::valid() const { return x & (0x1 | pte_no_access); }
 template<int N>
 inline bool pt_element_common<N>::writable() const { return !(x & (1ul << 7)); } // AP[2]
 template<int N>
@@ -65,7 +72,7 @@ template<int N>
 inline bool pt_element_common<N>::dirty() const { return x & (1ul << 55); } // Software Use[0]
 template<int N>
 inline bool pt_element_common<N>::large() const {
-    return pt_level_traits<N>::large_capable::value && (x & 0x3) == 0x1;
+    return pt_level_traits<N>::large_capable::value && valid() && !(x & 0x2);
 }
 template<int N>
 inline bool pt_element_common<N>::user() { return x & (1 << 6); } // AP[1]
@@ -80,7 +87,8 @@ inline bool pt_element_common<N>::sw_bit(unsigned off) const {
 
 template<int N>
 inline bool pt_element_common<N>::rsvd_bit(unsigned off) const {
-    return false;
+    assert(off == 0);
+    return x & pte_no_access;
 }
 
 template<int N>
@@ -129,6 +137,12 @@ inline void pt_element_common<N>::set_sw_bit(unsigned off, bool v) {
 
 template<int N>
 inline void pt_element_common<N>::set_rsvd_bit(unsigned off, bool v) {
+    assert(off == 0);
+    if (v) {
+        x = (x & ~0x1ul) | pte_no_access;
+    } else if (x & pte_no_access) {
+        x = (x & ~pte_no_access) | 0x1;
+    }
 }
 
 template<int N>
@@ -136,6 +150,10 @@ inline void pt_element_common<N>::set_addr(phys addr, bool large) {
     u64 mask = large ? 0xffff0000001ffffful : 0xffff000000000ffful;
     x = (x & mask) | (addr & ~mask);
     x |= large ? 1 : 3;
+    // An entry that allows no access keeps bit 0 clear.
+    if (x & pte_no_access) {
+        x &= ~0x1ul;
+    }
 }
 
 template<int N>
@@ -156,6 +174,8 @@ pt_element<N> make_pte(phys addr, bool leaf, unsigned perm = perm_rwx,
     pte.set_dirty(true);
     pte.set_large(large);
     pte.set_addr(addr, large);
+    // set_addr() sets bit 0 whatever perm is.
+    pte.set_rsvd_bit(0, !perm);
 
     pte.set_user(false);
     pte.set_accessed(true);
