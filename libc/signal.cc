@@ -507,7 +507,7 @@ int pause(void) {
 class itimer {
 public:
     explicit itimer(int signum, const char *name);
-    void cancel_this_thread();
+    void cancel_thread(sched::thread *t);
     int set(const struct itimerval *new_value,
         struct itimerval *old_value);
     int get(struct itimerval *curr_value);
@@ -544,12 +544,14 @@ itimer::itimer(int signum, const char *name)
 {
 }
 
-void itimer::cancel_this_thread()
+void itimer::cancel_thread(sched::thread *t)
 {
-    if(_owner_thread == sched::thread::current()) {
+    if(_owner_thread == t) {
         WITH_LOCK(_mutex) {
-            if(_owner_thread == sched::thread::current()) {
+            if(_owner_thread == t) {
                 cancel();
+                // cancel() keeps the owner when a signal handler calls it.
+                _owner_thread = nullptr;
             }
         }
     }
@@ -600,7 +602,7 @@ void itimer::work()
                         _due = _no_alarm;
                     }
                     kill(getpid(), _signum);
-                    if(!is_sig_ign(signal_actions[_signum - 1])) {
+                    if(_owner_thread && !is_sig_ign(signal_actions[_signum - 1])) {
                         _owner_thread->interrupted(true);
                     }
                 } else {
@@ -674,10 +676,10 @@ void itimer::get_interval(struct timeval *tv)
     fill_tv(_interval, tv);
 }
 
-void cancel_this_thread_alarm()
+void cancel_thread_alarm(sched::thread *t)
 {
-    itimer_real.cancel_this_thread();
-    itimer_virt.cancel_this_thread();
+    itimer_real.cancel_thread(t);
+    itimer_virt.cancel_thread(t);
 }
 
 OSV_LIBC_API

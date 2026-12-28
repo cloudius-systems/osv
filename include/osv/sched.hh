@@ -61,7 +61,12 @@ void destroy_current_cpu_terminating_thread();
 };
 void smp_launch();
 
-void cancel_this_thread_alarm();
+namespace sched {
+    class thread;
+}
+
+// Cancel the alarm() and setitimer() timers that the thread armed.
+void cancel_thread_alarm(sched::thread *t);
 
 // Avoid #include <osv/elf.hh>, as it recursively includes sched.hh. We just
 // need pointer to elf::tls_data

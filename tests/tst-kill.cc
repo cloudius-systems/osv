@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <pthread.h>
+#include <sys/time.h>
 
 int tests = 0, fails = 0;
 
@@ -89,6 +90,48 @@ void test_edge_cases(pid_t pid)
     r = kill(pid, 12345);
     snprintf(output, 64, "kill with pid %d and invalid signal number", pid);
     report(r == -1 && errno == EINVAL, output);
+}
+
+// Wait up to two seconds for a signal handler to set "global".
+static bool wait_for_handler()
+{
+    for (int i = 0; i < 200 && global == 0; i++) {
+        usleep(10000);
+    }
+    return global == 1;
+}
+
+static void *do_nothing(void *)
+{
+    return nullptr;
+}
+
+// Arm the real-time timer, which alarm() arms too, to expire in 100 ms.
+static void arm_100ms()
+{
+    struct itimerval it {};
+    it.it_value.tv_usec = 100000;
+    setitimer(ITIMER_REAL, &it, nullptr);
+}
+
+static void *arm_alarm(void *)
+{
+    arm_100ms();
+    return nullptr;
+}
+
+// Wait for a datagram that never comes on the socket *arg and return the
+// errno that ended the wait.
+static void *wait_for_datagram(void *arg)
+{
+    char buf[10];
+    recv(*static_cast<int *>(arg), buf, sizeof(buf), 0);
+    return reinterpret_cast<void *>(static_cast<long>(errno));
+}
+
+static void handler_arm_alarm(int sig)
+{
+    arm_100ms();
 }
 
 int main(int ac, char** av)
@@ -220,6 +263,41 @@ int main(int ac, char** av)
     test_signal_self_with_resetting_handler(-1);
 #endif
     test_signal_self_with_resetting_handler(getpid());
+
+    // Test that a thread keeps its alarm when it joins another thread
+    r = sigaction(SIGALRM, &a, nullptr);
+    report(r == 0, "set SIGALRM handler");
+    global = 0;
+    pthread_t t;
+    arm_100ms();
+    r = pthread_create(&t, nullptr, do_nothing, nullptr);
+    report(r == 0 && pthread_join(t, nullptr) == 0, "create and join a thread while an alarm is pending");
+    report(wait_for_handler(), "the alarm is delivered after pthread_join()");
+
+    // Test an alarm armed by a thread that has ended. Linux keeps the timer,
+    // which belongs to the process, and runs the handler in the main thread.
+    // OSv cancels the timer with the thread. Neither interrupts a system
+    // call in a thread created later.
+    r = pthread_create(&t, nullptr, arm_alarm, nullptr);
+    report(r == 0 && pthread_join(t, nullptr) == 0, "create and join a thread that arms an alarm");
+    tv.tv_sec = 0;
+    tv.tv_usec = 300000;
+    res = setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    report(res == 0, "set socket receive timeout 0.3 seconds");
+    void *recv_error;
+    r = pthread_create(&t, nullptr, wait_for_datagram, &s);
+    report(r == 0 && pthread_join(t, &recv_error) == 0, "create and join a thread that waits for a datagram");
+    report(reinterpret_cast<long>(recv_error) == EWOULDBLOCK,
+           "the alarm of a thread that ended does not interrupt another thread");
+
+    // Test an alarm armed from a signal handler while no thread has one
+    alarm(0);
+    global = 0;
+    sr = signal(SIGUSR2, handler_arm_alarm);
+    report(sr != SIG_ERR, "set SIGUSR2 handler");
+    r = kill(getpid(), SIGUSR2);
+    report(r == 0, "kill SIGUSR2 succeeds");
+    report(wait_for_handler(), "an alarm armed from a signal handler is delivered");
 
     printf("SUMMARY: %d tests, %d failures\n", tests, fails);
 
