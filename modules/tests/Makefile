@@ -183,6 +183,7 @@ tests := tst-iovcnt-guard.so tst-pthread.so misc-ramdisk.so tst-vblk.so tst-blk-
 	tst-mmap-private-race.so \
 	tst-prctl.so \
 	tst-mmap-file-cow.so \
+	tst-malloc-in-fault.so \
 	tst-membarrier.so \
 	tst-mremap.so \
 	tst-elf-permissions.so misc-mutex.so misc-sockets.so tst-condvar.so \
@@ -252,6 +253,7 @@ internal-api-tests := tst-app.so tst-async.so tst-dns-decname.so tst-bsd-evh.so 
 	tst-threadcomplete.so tst-tracepoint.so tst-unordered-ring-mpsc.so \
 	tst-vfs.so tst-wait-for.so tst-without-namespace.so
 internal-api-tests += tst-vfs-mount-pins.so
+internal-api-tests += tst-malloc-in-fault.so
 internal-api-tests += misc-munmap-perf.so
 tests += tst-vfs-remote.so
 internal-api-tests += tst-vfs-remote.so

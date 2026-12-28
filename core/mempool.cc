@@ -1018,20 +1018,123 @@ namespace stats {
     }
 }
 
+// Large malloc() blocks that need not be physically contiguous are mapped
+// page by page into the large malloc area, a kernel-only virtual range that
+// is not in the vma list.  Mapping there with vpopulate() takes only
+// page_table_high_mutex, never vma_list_mutex.  That matters because
+// malloc() can run while a page fault holds vma_list_mutex for read: a file
+// system allocating a buffer to read the faulting page, or another thread
+// that the fault waits for.  map_anon() would wait for the write lock behind
+// that fault forever.
+//
+// The area is cut into slots of a power-of-two size, at least a page.  A
+// slot's size class never changes, and a freed slot goes on its class's free
+// list for the next block of that class.  So a long-running guest reuses
+// addresses: each class holds as many slots as it ever had live blocks at
+// once, at most twice their size each, and the area is 8 TiB.  If it does
+// run out, malloc() fails with ENOMEM.
+// The free lists are threaded through small nodes, never through the slots:
+// a free slot has no memory mapped behind it.
+struct large_malloc_slot {
+    char* addr;
+    large_malloc_slot* next;
+};
+
+static constexpr unsigned large_malloc_classes = 44;
+static mutex large_malloc_area_lock;
+static char* large_malloc_area_next = reinterpret_cast<char*>(mmu::large_malloc_area_base);
+static large_malloc_slot* large_malloc_free_slots[large_malloc_classes];
+
+// Take a free slot of the given class, or carve a new one from the unused
+// end of the area.  The caller allocates the node beforehand, so that no
+// allocation happens under large_malloc_area_lock; if a free slot already
+// has a node, the caller's spare node is returned in spare for it to free.
+static large_malloc_slot* large_malloc_slot_get(unsigned order, large_malloc_slot*& spare)
+{
+    WITH_LOCK(large_malloc_area_lock) {
+        auto slot = large_malloc_free_slots[order];
+        if (slot) {
+            large_malloc_free_slots[order] = slot->next;
+            return slot;
+        }
+        // Huge-page-sized and larger slots start on a huge page boundary,
+        // so that vpopulate() can map them with huge pages.
+        size_t slot_size = size_t(1) << order;
+        auto start = align_up(large_malloc_area_next,
+                              std::min(slot_size, mmu::huge_page_size));
+        if (start + slot_size > reinterpret_cast<char*>(mmu::large_malloc_area_end)) {
+            return nullptr;
+        }
+        large_malloc_area_next = start + slot_size;
+        slot = spare;
+        spare = nullptr;
+        slot->addr = start;
+        return slot;
+    }
+}
+
+// A block in the large malloc area starts with this header.  The first word
+// is the block size, as in a block from map_anon(), and the slot node
+// follows, for free() to hand back.
+struct large_malloc_header {
+    size_t size;
+    large_malloc_slot* slot;
+};
+static_assert(sizeof(large_malloc_header) <= sizeof(page_range),
+              "malloc_large() offsets assume a header of at most page_range's size");
+
 static void* mapped_malloc_large(size_t size, size_t offset)
 {
-    //TODO: For now pre-populate the memory, in future consider doing lazy population
-    void* obj = mmu::map_anon(nullptr, size, mmu::mmap_populate, mmu::perm_read | mmu::perm_write);
-    size_t* ret_header = static_cast<size_t*>(obj);
-    *ret_header = size;
-    return obj + offset;
+    unsigned order = ilog2_roundup(size);
+    if (order >= large_malloc_classes) {
+        errno = ENOMEM;
+        return nullptr;
+    }
+    auto spare = new (std::nothrow) large_malloc_slot;
+    if (!spare) {
+        errno = ENOMEM;
+        return nullptr;
+    }
+    auto slot = large_malloc_slot_get(order, spare);
+    delete spare;
+    if (!slot) {
+        errno = ENOMEM;
+        return nullptr;
+    }
+    // Populate a huge page at a time and check the memory floor in between,
+    // as dbg::malloc() does for its blocks; reclaimer_lock lets vpopulate()
+    // take its pages from the emergency pool rather than wait for the
+    // reclaimer while holding page_table_high_mutex.
+    for (size_t off = 0; off < size; off += mmu::huge_page_size) {
+        WITH_LOCK(free_page_ranges_lock) {
+            reclaimer_thread.wait_for_minimum_memory();
+        }
+        WITH_LOCK(reclaimer_lock) {
+            mmu::vpopulate(slot->addr + off, std::min(mmu::huge_page_size, size - off));
+        }
+    }
+    auto header = new (slot->addr) large_malloc_header;
+    header->size = size;
+    header->slot = slot;
+    return slot->addr + offset;
 }
 
 static void mapped_free_large(void *object)
 {
     object = align_down(object - 1, mmu::page_size);
-    size_t* ret_header = static_cast<size_t*>(object);
-    mmu::munmap(object, *ret_header);
+    auto header = static_cast<large_malloc_header*>(object);
+    size_t size = header->size;
+    auto slot = header->slot;
+    assert(slot->addr == object);
+    WITH_LOCK(reclaimer_lock) {
+        mmu::vdepopulate(object, size);
+        mmu::vcleanup(object, size);
+    }
+    unsigned order = ilog2_roundup(size);
+    WITH_LOCK(large_malloc_area_lock) {
+        slot->next = large_malloc_free_slots[order];
+        large_malloc_free_slots[order] = slot;
+    }
 }
 
 static void* malloc_large(size_t size, size_t alignment, bool block = true, bool contiguous = true)
@@ -1046,8 +1149,8 @@ static void* malloc_large(size_t size, size_t alignment, bool block = true, bool
     size += offset;
     size = align_up(size, page_size);
 
-    // Use mmap if requested memory greater than "huge page" size
-    // and does not need to be contiguous
+    // Map memory page by page if the request is at least a huge page and
+    // need not be contiguous
     if (size >= mmu::huge_page_size && !contiguous) {
         void* obj = mapped_malloc_large(size, offset);
         trace_memory_malloc_large(obj, requested_size, size, alignment);
@@ -1071,8 +1174,8 @@ static void* malloc_large(size_t size, size_t alignment, bool block = true, bool
                 return obj;
             } else if (!contiguous) {
                 // If we failed to get contiguous memory allocation and
-                // the caller does not require one let us use map-based allocation
-                // which we do after the loop below
+                // the caller does not require one let us map the block page
+                // by page, which we do after the loop below
                 break;
             }
             if (block)
@@ -1084,7 +1187,7 @@ static void* malloc_large(size_t size, size_t alignment, bool block = true, bool
 
     // We are deliberately executing this code here because doing it
     // in WITH_LOCK section above, would likely lead to a deadlock,
-    // as map_anon() eventually would be pulling memory from free_page_ranges
+    // as vpopulate() eventually would be pulling memory from free_page_ranges
     // to satisfy the request and even worse this method might get
     // called recursively.
     void* obj = mapped_malloc_large(size, offset);
@@ -2307,6 +2410,8 @@ void* malloc(size_t size, size_t alignment)
             padded_size += alignment - mmu::page_size;
         }
         char* v = free_area.fetch_add(padded_size, std::memory_order_relaxed);
+        // The large malloc area is the upper half of the debug area.
+        assert(v + padded_size <= reinterpret_cast<char*>(mmu::large_malloc_area_base));
         // change v so that (v + pad_before) is aligned.
         v += align_up(v + pad_before, alignment) - (v + pad_before);
         mmu::vpopulate(v, mmu::page_size);

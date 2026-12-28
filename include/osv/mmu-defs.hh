@@ -65,6 +65,16 @@ static char* const phys_mem = reinterpret_cast<char*>(main_mem_area_base);
 // area for debug allocations:
 constexpr uintptr_t debug_mem_area_base = get_mem_area_base(mem_area::debug);
 static char* const debug_base = reinterpret_cast<char*>(debug_mem_area_base);
+// The upper half of the debug area holds large malloc() blocks that are not
+// physically contiguous (see mapped_malloc_large()).  It is kernel-only and
+// not in the vma list.
+constexpr uintptr_t large_malloc_area_base = debug_mem_area_base + mem_area_size / 2;
+constexpr uintptr_t large_malloc_area_end = debug_mem_area_base + mem_area_size;
+static inline bool in_large_malloc_area(const void* addr)
+{
+    auto a = reinterpret_cast<uintptr_t>(addr);
+    return a >= large_malloc_area_base && a < large_malloc_area_end;
+}
 
 enum {
     perm_read = 1,
