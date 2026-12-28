@@ -446,25 +446,6 @@ void remove_read_mapping(hashkey& key, mmu::hw_ptep<0> ptep)
     cached_page* cp = find_in_cache(read_cache, key);
     if (cp) {
         remove_read_mapping(read_cache, cp, ptep);
-        // The method remove_read_mapping() is called by pagecache::get()
-        // to handle MAP_PRIVATE COW (Copy-On-Write) scenario triggered by an attempt to write
-        // to read-only page in read_cache (write protection page-fault). To handle it properly
-        // we need to remove the existing mapping for specified file hash (ino, offset) so that
-        // the physical address of newly allocated read-write page with the exact copy of
-        // the original data can be placed in pte instead.
-        // Normally this works fine and the application continues after and reads from/writes to
-        // new allocated page. But sometimes when applications "mmap" same portions of the same file
-        // with MAP_PRIVATE flag at the same time from multiple threads under load,
-        // those threads get migrated to different CPUs so it is important we flush tlb
-        // on all cpus. Otherwise given thread after migrated to different CPU may still see old
-        // read-only page with stale data and cause spectacular crash.
-        // The fact we have to flush tlb is very unfortunate as it is pretty expensive operation.
-        // On positive side most applications loaded from Read-Only FS will experience pretty limited
-        // number of COW faults mostly caused by ELF linker writing to GOT or PLT section.
-        // TODO 1: Investigate if there is an alternative "cheaper" way to solve this problem.
-        // TODO 2: Investigate why flushing TLB is necessary in single CPU scenario.
-        // TODO 3: Investigate why we do not have to flush tlb when removing read mapping with ZFS.
-        mmu::flush_tlb_all();
     }
 }
 
@@ -483,7 +464,7 @@ static unsigned drop_read_cached_page(std::unordered_map<hashkey, T>& cache, cac
     int flushed = cp->flush();
     cache.erase(cp->key());
 
-    if (flush && flushed > 1) { // if there was only one pte it is the one we are faulting on; no need to flush.
+    if (flush && flushed) {
         mmu::flush_tlb_all();
     }
 
@@ -859,14 +840,33 @@ bool get(vfs_file* fp, off_t offset, mmu::hw_ptep<0> ptep, mmu::pt_element<0> pt
     cached_page_write* wcp = find_in_cache(write_cache, key);
 
     if (write) {
+        if (!ptep.read().empty()) {
+            // The slot maps a page-cache frame read-only, and this write
+            // makes it map another frame.  Other CPUs may hold a translation
+            // of the old frame, and would go on reading it after the write.
+            // Empty the slot and flush them before the old frame is released
+            // and the new entry is stored; a CPU that touches the page
+            // meanwhile faults and waits for write_lock.  On aarch64 this
+            // order (break-before-make) is also what the architecture
+            // requires for changing the frame of a live entry.
+            mmu::clear_pte(ptep);
+            mmu::flush_tlb_all();
+        }
         if (!wcp) {
             auto newcp = create_write_cached_page(fp, key);
+            // remove mapping to read cache page if exists
+            if (IS_ZFS(st.st_dev)) {
+                remove_arc_read_mapping(key, ptep);
+            } else {
+                // ROFS (at least for now)
+                remove_read_mapping(key, ptep);
+            }
             if (shared) {
                 // write fault into shared mapping, there page is not in write cache yet, add it.
                 wcp = newcp.release();
                 insert(wcp);
                 // page is moved from read cache to write cache
-                // drop read page if exists, removing all mappings
+                // drop read page if exists, removing all other mappings
                 if (IS_ZFS(st.st_dev)) {
                     drop_arc_read_cached_page(key);
                 } else {
@@ -874,13 +874,6 @@ bool get(vfs_file* fp, off_t offset, mmu::hw_ptep<0> ptep, mmu::pt_element<0> pt
                     drop_read_cached_page(key);
                 }
             } else {
-                // remove mapping to read cache page if exists
-                if (IS_ZFS(st.st_dev)) {
-                    remove_arc_read_mapping(key, ptep);
-                } else {
-                    // ROFS (at least for now)
-                    remove_read_mapping(key, ptep);
-                }
                 // cow (copy-on-write) of private page from read cache
                 return mmu::write_pte(newcp->release(), ptep, pte);
             }
