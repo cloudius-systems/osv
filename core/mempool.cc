@@ -1338,12 +1338,17 @@ void reclaimer::_shrinker_loop(size_t target, std::function<bool ()> hard)
 void reclaimer::_do_reclaim()
 {
     ssize_t target;
+    bool had_waiters, again = false;
     emergency_alloc_level = 1;
 
     while (true) {
         WITH_LOCK(free_page_ranges_lock) {
-            _blocked.wait(free_page_ranges_lock);
+            if (!again) {
+                _blocked.wait(free_page_ranges_lock);
+            }
+            again = false;
             target = bytes_until_normal();
+            had_waiters = _oom_blocked.has_waiters();
         }
 
 #if CONF_memory_jvm_balloon
@@ -1367,8 +1372,13 @@ void reclaimer::_do_reclaim()
             if (target >= 0) {
                 // Wake up all waiters that are waiting and now have a chance to succeed.
                 // If we could not wake any, there is nothing really we can do.
+                // A waiter that came after this pass started has not had a
+                // hard pass yet, so run one before giving up.
                 if (!_oom_blocked.wake_waiters()) {
-                    oom();
+                    if (had_waiters) {
+                        oom();
+                    }
+                    again = true;
                 }
             }
 
