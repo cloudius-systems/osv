@@ -13,12 +13,18 @@
 //                pass; the cache only gives memory back in a hard pass.
 //   fragmented   a hard pass frees 8 MiB, but in 8 KiB pieces, while a
 //                thread waits for free memory to be back at the minimum.
+//   create       write the file that "prefetched" reads (ZFS root only).
+//   prefetched   the memory to give back is in ZFS buffers that were
+//                prefetched less than a second ago.
+//   delete       remove the file.
 
+#include <fcntl.h>
 #include <link.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -220,6 +226,91 @@ static int test_reclaim(bool late_waiter)
     return 0;
 }
 
+static const char *path = "/tmp/misc-lowmem.dat";
+static constexpr size_t file_size = 48 * MB;
+static char buf[128 * KB];
+
+static int create_file()
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        perror("open for write");
+        return 1;
+    }
+    // xorshift output, which no compressor shrinks.
+    uint64_t x = 88172645463325252ULL;
+    for (size_t off = 0; off < file_size; off += sizeof(buf)) {
+        for (size_t i = 0; i < sizeof(buf) / sizeof(x); i++) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            reinterpret_cast<uint64_t *>(buf)[i] = x;
+        }
+        if (write(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf)) {
+            perror("write");
+            return 1;
+        }
+    }
+    if (fsync(fd) != 0) {
+        perror("fsync");
+        return 1;
+    }
+    close(fd);
+    printf("lowmem: created\n");
+    return 0;
+}
+
+static int test_prefetched()
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        perror("open");
+        return 1;
+    }
+    // Sequential reads make ZFS read ahead, further each time.
+    auto before = memory::stats::free();
+    auto start = std::chrono::steady_clock::now();
+    size_t read_size = 0;
+    while (read_size < 2 * MB) {
+        if (pread(fd, buf, sizeof(buf), read_size) != (ssize_t)sizeof(buf)) {
+            perror("pread");
+            return 1;
+        }
+        read_size += sizeof(buf);
+    }
+    // Wait until the prefetched blocks have arrived.
+    size_t last, now = memory::stats::free();
+    do {
+        last = now;
+        sched::thread::sleep(20ms);
+        now = memory::stats::free();
+    } while (now < last);
+    size_t prefetched = before - now - read_size;
+    if (before < now + read_size + 12 * MB) {
+        printf("lowmem: only %zu KB prefetched, nothing was tested\n",
+               before > now + read_size ? prefetched / KB : 0);
+        return 1;
+    }
+
+    auto large = drop_below_minimum();
+    auto dropped = std::chrono::steady_clock::now();
+    printf("lowmem: %zu KB prefetched, %zu KB free, the next allocation waits\n",
+           prefetched / KB, memory::stats::free() / KB);
+    push(used, new_block(60 * KB));
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        dropped - start).count();
+    memory::free_phys_contiguous_aligned(large);
+    free_list(used);
+    close(fd);
+    // The protection of prefetched buffers ends after a second.
+    if (ms > 800) {
+        printf("lowmem: took %lld ms, nothing was tested\n", (long long)ms);
+        return 1;
+    }
+    printf("lowmem: PASS\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     setbuf(stdout, nullptr);
@@ -232,7 +323,18 @@ int main(int argc, char **argv)
         return test_reclaim(true);
     } else if (mode == "fragmented") {
         return test_reclaim(false);
+    } else if (mode == "create") {
+        return create_file();
+    } else if (mode == "prefetched") {
+        return test_prefetched();
+    } else if (mode == "delete") {
+        if (unlink(path) != 0) {
+            perror("unlink");
+            return 1;
+        }
+        printf("lowmem: deleted\n");
+        return 0;
     }
-    printf("usage: misc-lowmem.so late-waiter|fragmented\n");
+    printf("usage: misc-lowmem.so late-waiter|fragmented|create|prefetched|delete\n");
     return 1;
 }
