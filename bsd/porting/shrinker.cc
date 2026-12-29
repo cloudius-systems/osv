@@ -75,6 +75,11 @@ size_t arc_shrinker::request_memory(size_t s, bool hard)
     s = std::max(s, (16ul << 20));
     do {
         size_t r = (*arc_sized_adjust_fun)(s);
+        if (r == 0 && hard) {
+            // Only recently prefetched buffers may be left.  Rather drop
+            // these than run out of memory.
+            r = (*arc_lowmem_fun)(nullptr, 1);
+        }
         if (r == 0) {
             break;
         }

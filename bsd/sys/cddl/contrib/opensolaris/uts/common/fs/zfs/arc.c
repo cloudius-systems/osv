@@ -1859,6 +1859,11 @@ arc_buf_size(arc_buf_t *buf)
 }
 
 /*
+ * Set while arc_lowmem() also evicts recently prefetched buffers.
+ */
+static boolean_t arc_evict_young = B_FALSE;
+
+/*
  * Evict buffers from list until we've removed the specified number of
  * bytes.  Move the removed buffers to the appropriate evict state.
  * If the recycle flag is set, then attempt to "recycle" a buffer:
@@ -1922,7 +1927,8 @@ evict_start:
 		/* prefetch buffers have a minimum lifespan */
 		if (HDR_IO_IN_PROGRESS(ab) ||
 		    (spa && ab->b_spa != spa) ||
-		    (ab->b_flags & (ARC_PREFETCH|ARC_INDIRECT) &&
+		    (!arc_evict_young &&
+		    ab->b_flags & (ARC_PREFETCH|ARC_INDIRECT) &&
 		    ddi_get_lbolt() - ab->b_arc_access <
 		    arc_min_prefetch_lifespan)) {
 			skipped++;
@@ -3893,11 +3899,23 @@ static kmutex_t arc_lowmem_lock;
 #ifdef _KERNEL
 static eventhandler_tag arc_event_lowmem = NULL;
 
+/*
+ * With howto != 0, evict up to 16 MB, including buffers that were prefetched
+ * less than arc_min_prefetch_lifespan ago.  The shrinker asks for this when a
+ * thread waits for memory and nothing else can be evicted.
+ */
 size_t
-arc_lowmem(void *arg __bsd_unused2, int howto __bsd_unused2)
+arc_lowmem(void *arg __bsd_unused2, int howto)
 {
 	uint64_t old_arcsize, new_arcsize;
 	size_t freed = 0;
+
+	if (howto != 0) {
+		arc_evict_young = B_TRUE;
+		freed = arc_sized_adjust(16 << 20);
+		arc_evict_young = B_FALSE;
+		return (freed);
+	}
 
 	/* Serialize access via arc_lowmem_lock. */
 	mutex_enter(&arc_lowmem_lock);
