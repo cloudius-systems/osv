@@ -104,32 +104,49 @@ static void print_backtrace(void)
 }
 
 static std::atomic<bool> aborting { false };
+static char abort_msg[1024];
 
 void abort()
 {
     abort("Aborted\n");
 }
 
-void abort(const char *fmt, ...)
+// Format the message into abort_msg, make the caller the one thread that
+// reports an abort, and disable interrupts.  Doesn't return in other threads.
+//
+// An application's assertion passes its own strings, and their pages may not
+// be mapped.  So call this with interrupts still enabled, if they were, for a
+// page fault to be handled.  And set "aborting" only once the message is
+// complete: a fault that can't be handled calls abort() again, and that call
+// must report the failure instead of waiting for this one.
+//
+// Not inlined, so that buf is off the stack before abort() prints the
+// backtrace, which can need more than a 4 KB exception or interrupt stack.
+static void __attribute__((noinline)) begin_abort(const char *fmt, va_list ap)
 {
+    char buf[sizeof(abort_msg)];
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+
     bool expected = false;
     if (!aborting.compare_exchange_strong(expected, true)) {
         do {} while (true);
     }
+    arch::irq_disable();
+    strcpy(abort_msg, buf);
+}
 
+void abort(const char *fmt, ...)
+{
 #if CONF_lazy_stack
     sched::ensure_next_stack_page_if_preemptable();
 #endif
-    arch::irq_disable();
-
-    static char msg[1024];
     va_list ap;
 
     va_start(ap, fmt);
-    vsnprintf(msg, sizeof(msg), fmt, ap);
+    begin_abort(fmt, ap);
     va_end(ap);
 
-    debug_early(msg);
+    debug_early(abort_msg);
     // backtrace requires threads to be available, and also
     // ELF s_program to be initialized.
     if (sched::thread::current() && elf::get_program() != nullptr) {
