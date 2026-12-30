@@ -10,6 +10,7 @@ import threading
 import traceback
 import concurrent.futures
 
+import tests.test_abort as test_abort
 import tests.test_blk as test_blk
 import tests.test_net as test_net
 import tests.test_tracing as test_tracing
@@ -430,6 +431,7 @@ if __name__ == "__main__":
         disabled_list.remove("tst-feexcept.so")
         disabled_list.remove("tst-feexcept")
 
+    test_abort.set_arch(cmdargs.arch)
     test_blk.set_arch(cmdargs.arch)
     test_net.set_arch(cmdargs.arch)
     test_tracing.set_arch(cmdargs.arch)
