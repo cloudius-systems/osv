@@ -45,6 +45,7 @@
 #include <osv/dentry.h>
 #include <osv/vnode.h>
 #include <osv/rcu.hh>
+#include <osv/fork_arena.hh>
 #include "vfs.h"
 
 #define DENTRY_BUCKETS 32
@@ -273,6 +274,12 @@ struct dentry *
 dentry_alloc(struct dentry *parent_dp, struct vnode *vp, const char *path)
 {
     struct mount *mp = vp->v_mount;
+    // A dentry is shared filesystem cache infrastructure inherited across
+    // fork(); keep it off the COW fork arena (see the note in vget) so the
+    // child never COW-faults on it while servicing a demand fault.
+#if CONF_fork
+    fork_arena::kernel_heap_scope kh;
+#endif
     struct dentry *dp = (dentry*)calloc(sizeof(*dp), 1);
 
     if (!dp) {
@@ -439,6 +446,17 @@ static struct dentry *dentry_move_locked(struct dentry *dp,
     const std::vector<struct dentry*>& descendants,
     std::vector<char*>& old_paths)
 {
+    // Like dentry_alloc, the new paths of dp and its descendants are shared
+    // dentry-cache infrastructure inherited across fork(); keep them off the
+    // COW fork arena so any address space can free them.  A rename from a
+    // forked process (e.g. PG WAL-segment recycling during a checkpoint)
+    // must not leave a d_path in that process's COW-private arena: the last
+    // drele() of the dentry may run in AS0 or in another process, and the
+    // RCU-deferred free of a path that a later rename replaces runs in a
+    // kernel thread.
+#if CONF_fork
+    fork_arena::kernel_heap_scope kh;
+#endif
     struct dentry *old_pdp = dp->d_parent;
     char *old_path = dp->d_path;
 
