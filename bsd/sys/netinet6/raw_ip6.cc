@@ -100,6 +100,8 @@ __FBSDID("$FreeBSD: stable/9/sys/netinet6/raw_ip6.c 232292 2012-02-29 09:47:26Z 
 #include <bsd/sys/netinet6/raw_ip6.h>
 #include <bsd/sys/netinet6/scope6_var.h>
 #include <bsd/sys/netinet6/send.h>
+#include <osv/fork_arena.hh>
+#include <osv/kernel_config_fork.h>
 
 #ifdef IPSEC
 #include <bsd/sys/netipsec/ipsec.h>
@@ -653,6 +655,11 @@ rip6_attach(struct socket *so, int proto, struct thread *td)
 	error = priv_check(td, PRIV_NETINET_RAW);
 	if (error)
 		return (error);
+#if CONF_fork
+	// The PCB and its ICMPv6 filter are shared: the RX path in AS0 reads
+	// both.  Keep them off the COW arena.
+	fork_arena::kernel_heap_scope _inp_kh;
+#endif
 	filter = (struct icmp6_filter *) malloc(sizeof(struct icmp6_filter));
 	if (filter == NULL)
 		return (ENOMEM);
