@@ -27,7 +27,7 @@ struct hashkey {
 struct arc_hashkey {
     uint64_t key[4];
     bool operator==(const arc_hashkey& a) const noexcept {
-        return memcmp(key, a.key, sizeof(key));
+        return memcmp(key, a.key, sizeof(key)) == 0;
     }
 };
 

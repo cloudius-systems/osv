@@ -380,6 +380,8 @@ $(out)/tests/tst-umount-release.o: COMMON += -DCONF_ZFS_OPENZFS
 endif
 tests += tst-blk-inflight.so
 internal-api-tests += tst-blk-inflight.so
+tests += tst-pagecache-arc-hashkey.so
+internal-api-tests += tst-pagecache-arc-hashkey.so
 tests += tst-pagecache-ptes.so
 internal-api-tests += tst-pagecache-ptes.so
 tests += tst-safe-load.so
