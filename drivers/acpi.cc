@@ -353,8 +353,15 @@ void AcpiOsSleep(UINT64 Milliseconds)
 
 void AcpiOsStall(UINT32 Microseconds)
 {
-    // spec says to spin, but...
-    sched::thread::sleep(std::chrono::microseconds(Microseconds));
+    // Spin, as ACPICA expects: it may call this where the thread can't sleep.
+    // For example, poweroff() can enter S5 before smp_launch(), and if the
+    // guest still runs after that, AcpiEnterSleepState() stalls, and sleeping
+    // there would find CPU 0's run queue empty.  Until smp_launch(), the
+    // uptime of a paravirtual clock stays 0, so that stall spins until the
+    // hypervisor stops the guest.
+    auto end = osv::clock::uptime::now() + std::chrono::microseconds(Microseconds);
+    while (osv::clock::uptime::now() < end) {
+    }
 }
 
 #ifdef __aarch64__
