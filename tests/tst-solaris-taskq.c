@@ -75,6 +75,44 @@ static int test_system_taskq(void)
 /* Exported by libsolaris; the legacy taskq header does not declare them. */
 extern void taskq_wait_id(taskq_t *, taskqid_t);
 extern int taskq_cancel_id(taskq_t *, taskqid_t, boolean_t);
+extern taskq_t *taskq_of_curthread(void);
+
+static void
+tq_store_own(void *arg)
+{
+	*(taskq_t **)arg = taskq_of_curthread();
+}
+
+/* A task sees the taskq it runs on, and other threads see none. */
+static int test_of_curthread(void)
+{
+	taskq_t *tq[2], *own[2] = { NULL, NULL };
+	int i, bad = 0;
+
+	for (i = 0; i < 2; i++)
+		tq[i] = taskq_create("test_taskq_own", 2, 0, 0, 0, 0);
+	for (i = 0; i < 2; i++) {
+		if (taskq_dispatch(tq[i], tq_store_own, &own[i], TQ_SLEEP) == 0) {
+			printf("FAIL: taskq_dispatch returned 0\n");
+			bad = 1;
+		}
+		taskq_wait(tq[i]);
+		if (own[i] != tq[i]) {
+			printf("FAIL: a task on taskq %p sees taskq %p\n", tq[i], own[i]);
+			bad = 1;
+		}
+	}
+	if (taskq_of_curthread() != NULL) {
+		printf("FAIL: a thread outside any taskq sees taskq %p\n",
+		    taskq_of_curthread());
+		bad = 1;
+	}
+	for (i = 0; i < 2; i++)
+		taskq_destroy(tq[i]);
+	if (!bad)
+		printf("taskq of the current thread: ok\n");
+	return bad;
+}
 
 static void
 tq_nop(void *arg)
@@ -302,6 +340,7 @@ int main(int argc, char **argv)
 	int fails = test_stale_ids();
 	fails += test_cancel_queued();
 	fails += test_cancel_running();
-	printf("taskq id cases failed: %d\n", fails);
+	fails += test_of_curthread();
+	printf("taskq cases failed: %d\n", fails);
 	return fails ? 1 : 0;
 }
