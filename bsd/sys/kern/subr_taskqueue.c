@@ -326,7 +326,7 @@ taskqueue_run_locked(struct taskqueue *queue)
  * because the enqueuing task is itself still "active", tq_active never empties
  * until the entire recursion completes, so this loop reliably waits for it.
  */
-void
+OSV_LIBSOLARIS_API void
 taskqueue_drain_all(struct taskqueue *queue)
 {
 	TQ_LOCK(queue);
@@ -373,7 +373,7 @@ taskqueue_cancel_locked(struct taskqueue *queue, struct task *task,
 	return (task_is_running(queue, task) ? EBUSY : 0);
 }
 
-int
+OSV_LIBSOLARIS_API int
 taskqueue_cancel(struct taskqueue *queue, struct task *task, u_int *pendp)
 {
 	u_int pending;
@@ -410,7 +410,7 @@ taskqueue_cancel_timeout(struct taskqueue *queue,
 }
 #endif
 
-void
+OSV_LIBSOLARIS_API void
 taskqueue_drain(struct taskqueue *queue, struct task *task)
 {
 
