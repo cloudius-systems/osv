@@ -339,13 +339,19 @@ taskq_wait_outstanding(taskq_t *tq, taskqid_t id __bsd_unused2)
 }
 
 /*
- * taskq_of_curthread - return the taskq the current thread belongs to.
- * OSv does not track this per-thread; return NULL.
+ * taskq_of_curthread - return the taskq the current thread belongs to, or
+ * NULL if it isn't a taskqueue thread.  OpenZFS's zio_execute() uses it to keep
+ * the threads that complete I/O from waiting for a lock that is held until
+ * other I/O completes.  Only compare the result: for a thread of a queue that
+ * taskq_create() didn't create, it doesn't point to a taskq_t.
  */
 OSV_LIB_SOLARIS_API taskq_t *
 taskq_of_curthread(void)
 {
-	return (NULL);
+	struct taskqueue **tqp = taskqueue_of_curthread();
+
+	/* taskq_create() starts the threads with a pointer to tq_queue. */
+	return (tqp ? __containerof(tqp, taskq_t, tq_queue) : NULL);
 }
 
 /*
