@@ -1998,7 +1998,16 @@ evict_start:
 				mutex_exit(evicted_lock);
 				mutex_exit(lock);
 				idx  = ((idx + 1) & (list_count - 1));
-				count++;
+				/*
+				 * "count" limits the lists in a row that we
+				 * scan to their end, and we didn't scan this
+				 * one to its end, so restart it. Counting
+				 * these moves, one after each evicted buffer,
+				 * would make us give up at the first empty
+				 * list. These moves end because every buffer
+				 * we look at decreases bytes_remaining.
+				 */
+				count = 0;
 				goto evict_start;
 			}
 		} else {
