@@ -252,6 +252,18 @@ ifeq (,$(wildcard external/x64/acpica/source))
     $(error Missing external/x64/acpica/ directory. Please run "git submodule update --init --recursive")
 endif
 
+# The musl submodule must also be at the commit this tree records for it.
+# Otherwise, e.g. after a pull that moves it, the build fails with misleading
+# errors (a missing bits/ header, "No rule to make target" for a new musl
+# source file). "git submodule status" marks such a checkout with "+"; it
+# prints nothing when the source tree is not a git checkout.
+ifneq ($(MAKECMDGOALS),clean)
+musl_status := $(firstword $(shell git submodule status musl 2>/dev/null))
+ifneq (,$(filter +%,$(musl_status)))
+    $(error musl is at commit $(patsubst +%,%,$(musl_status)), but this tree needs $(shell git rev-parse :musl). Please run "git submodule sync musl && git submodule update musl". To build with another musl commit on purpose, stage it first with "git add musl")
+endif
+endif
+
 # This makefile wraps all commands with the $(quiet) or $(very-quiet) macros
 # so that instead of half-a-screen-long command lines we short summaries
 # like "CC file.cc". These macros also keep the option of viewing the
