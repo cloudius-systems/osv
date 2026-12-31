@@ -3892,7 +3892,15 @@ arc_lowmem(void *arg __bsd_unused2, int howto __bsd_unused2)
 
 	/* Serialize access via arc_lowmem_lock. */
 	mutex_enter(&arc_lowmem_lock);
-	mutex_enter(&arc_reclaim_thr_lock);
+	/*
+	 * The ARC reclaim thread may hold this lock while it waits for a hash
+	 * lock, and the owner of the hash lock may wait for the memory that
+	 * our caller is about to free.  So do not wait for the lock.
+	 */
+	if (!mutex_tryenter(&arc_reclaim_thr_lock)) {
+		mutex_exit(&arc_lowmem_lock);
+		return 0;
+	}
 	old_arcsize = arc_size;
 	needfree = 1;
 	cv_signal(&arc_reclaim_thr_cv);
@@ -3903,8 +3911,13 @@ arc_lowmem(void *arg __bsd_unused2, int howto __bsd_unused2)
 	 * with ARC reclaim thread.
 	 */
 	if (curproc == pageproc) {
-		while (needfree)
-			msleep(&needfree, &arc_reclaim_thr_lock, 0, "zfs:lowmem", 0);
+		/*
+		 * For the same reason, wait for a limited time only, and do
+		 * not take the lock again (PDROP).
+		 */
+		msleep(&needfree, &arc_reclaim_thr_lock, PDROP, "zfs:lowmem", hz);
+	} else {
+		mutex_exit(&arc_reclaim_thr_lock);
 	}
 
 	new_arcsize = arc_size;
@@ -3912,7 +3925,6 @@ arc_lowmem(void *arg __bsd_unused2, int howto __bsd_unused2)
 	if (old_arcsize > new_arcsize) {
 		freed = old_arcsize - new_arcsize;
 	}
-	mutex_exit(&arc_reclaim_thr_lock);
 	mutex_exit(&arc_lowmem_lock);
 
 	return freed;
