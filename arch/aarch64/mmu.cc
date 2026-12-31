@@ -51,12 +51,33 @@ static void handle_access_flag_fault(exception_frame *ef, u64 addr) {
     auto l1_ptep_table = mmu::hw_ptep<1>::force(phys_to_virt_cast<mmu::pt_element<1>>(l2_ptep.read().next_pt_addr()));
     auto l1_ptep = l1_ptep_table.at(mmu::pt_index(reinterpret_cast<void*>(addr), 1));
 
+    // The fault came from a level 3 entry, so this entry was a table when the
+    // access faulted.  munmap() or madvise(MADV_DONTNEED) of the whole 2 MiB
+    // range empties it meanwhile (see unpopulate), and a new mapping may put a
+    // 2 MiB block there.  Then there is no table to follow; the retried access
+    // faults again against the new entry.
+    auto l1_pte = l1_ptep.read();
+    if (!l1_pte.valid() || l1_pte.large()) {
+        return;
+    }
+
     // Identify PTEP at level 3 (first identify the ptep table and then the relevant ptep)
-    auto l0_ptep_table = mmu::hw_ptep<0>::force(phys_to_virt_cast<mmu::pt_element<0>>(l1_ptep.read().next_pt_addr()));
+    auto l0_ptep_table = mmu::hw_ptep<0>::force(phys_to_virt_cast<mmu::pt_element<0>>(l1_pte.next_pt_addr()));
     auto l0_ptep = l0_ptep_table.at(mmu::pt_index(reinterpret_cast<void*>(addr), 0));
 
     // Read leaf PTE
     auto leaf_pte = l0_ptep.read();
+
+    // The access faulted on an entry that the MMU finds valid (bit 0 set; a
+    // PROT_NONE entry has it clear and the reserved-bit mark set instead).  If
+    // the entry is no longer such, another CPU changed it since: clear_pte()
+    // emptied it, or mprotect() took all access away.  Leave it alone.  Setting
+    // the access flag in an empty entry would make one that the MMU still
+    // faults on but that is not empty, which populate() and pagecache::get()
+    // take for a mapped page, so the access would fault forever.
+    if (!leaf_pte.valid() || leaf_pte.rsvd_bit(0)) {
+        return;
+    }
 
     auto new_pte = leaf_pte;
     new_pte.set_accessed(true);

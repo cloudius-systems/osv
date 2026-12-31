@@ -192,11 +192,12 @@ static void run_mapping(int fd, int flags, size_t first_page, size_t npages, int
     munmap(g_pages, g_npages * page_size);
 }
 
-static int finish_case(const char *name)
+// Reports a case whose nmappings mappings ran @reps times over.
+static int finish_case(const char *name, int reps = 1)
 {
     long rounds = g_rounds.exchange(0), first = g_first.exchange(0);
     long stale = g_stale.exchange(0), own = g_own.exchange(0), lost = g_lost.exchange(0);
-    bool ok = rounds == long(nmappings * g_npages) && !first && !stale && !lost;
+    bool ok = rounds == long(reps) * nmappings * long(g_npages) && !first && !stale && !lost;
     printf("%s: %s: %ld rounds, %ld stale reads (%ld by the writer), %ld lost writes, "
            "%ld bad first reads\n", ok ? "PASS" : "FAIL", name, rounds, stale, own, lost, first);
     return ok ? 0 : 1;
@@ -274,6 +275,54 @@ static int shared_read_cache_case(int fd, int run, bool reading, bool second, in
                        reading ? "shared, read cache, readers reading" :
                                  "shared, read cache, readers waiting");
 }
+
+// The second-mapping case again, many times, each time over a fresh file whose
+// pages are in the read cache only.  Its write faults empty the entries that
+// map a page read-only in the other mapping while the readers there may take
+// access flag faults on them (on aarch64 the BSD ZFS port's page-access scanner
+// clears the access flag of those entries).  A fault that loses that race must
+// leave the entry for the retried access to map again; setting the flag in the
+// emptied entry leaves every reader of the page faulting on it forever, and the
+// test hangs.  Few runs lose the race, hence the repetitions.  Each repetition
+// takes a 2 MiB file, and the space of a removed one comes back only later, so
+// more repetitions can run out of space on the test image.  Only aarch64 takes
+// access flag faults: x86_64 sets the accessed bit in hardware, so there the
+// repetitions would only repeat the case before them, at ten times its cost.
+#ifdef __aarch64__
+static int shared_second_mapping_repeated(int id)
+{
+    const char *path = "/tmp/tst-pagecache-cow-mt-second";
+    const size_t npages = nmappings * shared_pages;
+    const int reps = 100;
+    static uint64_t buf[page_size / sizeof(uint64_t)];
+    g_reading = true;
+    for (int rep = 0; rep < reps; rep++) {
+        int fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0644);
+        if (fd < 0) {
+            printf("FAIL: open %s errno=%d\n", path, errno);
+            exit(1);
+        }
+        for (size_t r = 0; r < npages; r++) {
+            for (auto &w : buf) {
+                w = 0x5b5b5b5b00000000ull | (uint64_t(rep) << 16) | r;
+            }
+            if (write(fd, buf, page_size) != ssize_t(page_size)) {
+                printf("FAIL: write errno=%d in repetition %d\n", errno, rep);
+                exit(1);
+            }
+        }
+        fsync(fd);
+        sync();
+        for (int m = 0; m < nmappings; m++) {
+            read_old(fd, m * shared_pages, shared_pages);
+            run_mapping(fd, MAP_SHARED, m * shared_pages, shared_pages, id, m, true);
+        }
+        close(fd);
+        unlink(path);
+    }
+    return finish_case("shared, read cache, written through a second mapping, 100 files", reps);
+}
+#endif
 
 // A private mapping whose first frame is the write cache's: a shared mapping
 // wrote the page.
@@ -356,6 +405,9 @@ int main(int argc, char **argv)
         failures += shared_read_cache_case(fd, 0, false, false, 3);
         failures += shared_read_cache_case(fd, 1, true, false, 4);
         failures += shared_read_cache_case(fd, 2, true, true, 5);
+#ifdef __aarch64__
+        failures += shared_second_mapping_repeated(9);
+#endif
         failures += private_write_cache_case(fd, false, 6);
         failures += private_write_cache_case(fd, true, 7);
         unlink(path);
