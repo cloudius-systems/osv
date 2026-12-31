@@ -18,6 +18,22 @@ index cd1b61f..d006083 100644
  		if (pl->pl_next == NULL && !right_justify)
  			(void) fputs(header, stdout);
  		else if (right_justify)
+diff --git a/include/sys/dmu_zfetch.h b/include/sys/dmu_zfetch.h
+index a5ddd28..b7e00ad 100644
+--- a/include/sys/dmu_zfetch.h
++++ b/include/sys/dmu_zfetch.h
+@@ -64,8 +64,9 @@ typedef struct zstream {
+ 	uint64_t	zs_pf_end;	/* data block to prefetch up to */
+ 	uint64_t	zs_ipf_start;	/* first data block to prefetch L1 */
+ 	uint64_t	zs_ipf_end;	/* data block to prefetch L1 up to */
+-	boolean_t	zs_missed;	/* stream saw cache misses */
+-	boolean_t	zs_more;	/* need more distant prefetch */
++	uint8_t		zs_missed;	/* stream saw cache misses */
++	uint8_t		zs_more;	/* need more distant prefetch */
++	uint8_t		zs_dbs;		/* log2 of the data block size */
+ 	zfs_refcount_t	zs_callers;	/* number of pending callers */
+ 	/*
+ 	 * Number of stream references: dnode, callers and pending blocks.
 diff --git a/include/sys/mntent.h b/include/sys/mntent.h
 index e67c05e..9450b58 100644
 --- a/include/sys/mntent.h
@@ -325,6 +341,86 @@ index 22f9be7..29044e1 100644
  	/* How to set default max varies by platform. */
  	arc_c_max = arc_default_max(arc_c_min, allmem);
  }
+diff --git a/module/zfs/dmu_zfetch.c b/module/zfs/dmu_zfetch.c
+index 51165d0..fdc20de 100644
+--- a/module/zfs/dmu_zfetch.c
++++ b/module/zfs/dmu_zfetch.c
+@@ -104,6 +104,9 @@ struct {
+ 	aggsum_t zfetchstat_io_active;
+ } zfetch_sums;
+ 
++/* Bytes of data blocks held by active prefetches, over all streams. */
++static aggsum_t zfetch_bytes_active;
++
+ #define	ZFETCHSTAT_BUMP(stat)					\
+ 	wmsum_add(&zfetch_sums.stat, 1)
+ #define	ZFETCHSTAT_ADD(stat, val)				\
+@@ -149,6 +152,7 @@ zfetch_init(void)
+ 	wmsum_init(&zfetch_sums.zfetchstat_max_streams, 0);
+ 	wmsum_init(&zfetch_sums.zfetchstat_io_issued, 0);
+ 	aggsum_init(&zfetch_sums.zfetchstat_io_active, 0);
++	aggsum_init(&zfetch_bytes_active, 0);
+ 
+ 	zfetch_ksp = kstat_create("zfs", 0, "zfetchstats", "misc",
+ 	    KSTAT_TYPE_NAMED, sizeof (zfetch_stats) / sizeof (kstat_named_t),
+@@ -178,6 +182,8 @@ zfetch_fini(void)
+ 	wmsum_fini(&zfetch_sums.zfetchstat_io_issued);
+ 	ASSERT0(aggsum_value(&zfetch_sums.zfetchstat_io_active));
+ 	aggsum_fini(&zfetch_sums.zfetchstat_io_active);
++	ASSERT0(aggsum_value(&zfetch_bytes_active));
++	aggsum_fini(&zfetch_bytes_active);
+ }
+ 
+ /*
+@@ -315,6 +321,7 @@ dmu_zfetch_stream_create(zfetch_t *zf, uint64_t blkid)
+ reuse:
+ 	list_insert_head(&zf->zf_stream, zs);
+ 	zs->zs_blkid = blkid;
++	zs->zs_dbs = zf->zf_dnode->dn_datablkshift;
+ 	/* Allow immediate stream reuse until first hit. */
+ 	zs->zs_atime = now - zfetch_min_sec_reap;
+ 	memset(zs->zs_ranges, 0, sizeof (zs->zs_ranges));
+@@ -335,6 +342,8 @@ dmu_zfetch_done(void *arg, uint64_t level, uint64_t blkid, boolean_t io_issued)
+ 
+ 	if (io_issued && level == 0 && blkid < zs->zs_blkid)
+ 		zs->zs_more = B_TRUE;
++	if (level == 0)
++		aggsum_add(&zfetch_bytes_active, -(1LL << zs->zs_dbs));
+ 	if (zfs_refcount_remove(&zs->zs_refs, NULL) == 0)
+ 		dmu_zfetch_stream_fini(zs);
+ 	aggsum_add(&zfetch_sums.zfetchstat_io_active, -1);
+@@ -614,6 +623,13 @@ out:
+ 	 * Don't double the distance beyond single block if we have more
+ 	 * than ~6% of ARC held by active prefetches.  It should help with
+ 	 * getting out of RAM on some badly mispredicted read patterns.
++	 *
++	 * Reads in flight can't be evicted, so the 1/8 growth stops when the
++	 * stream's distance reaches 1/32 of ARC, or when active prefetches
++	 * hold 1/2 of it.  The first limit is per stream, so that a stream
++	 * which starts while others have long distances can still catch up.
++	 * The second counts bytes, so that a stream of large blocks isn't
++	 * stopped by many small ones.
+ 	 */
+ 	unsigned int nbytes = nblks << dbs;
+ 	unsigned int pf_nblks;
+@@ -625,7 +641,8 @@ out:
+ 		    aggsum_compare(&zfetch_sums.zfetchstat_io_active,
+ 		    arc_c_max >> (4 + dbs)) < 0))
+ 			zs->zs_pf_dist *= 2;
+-		else if (zs->zs_more)
++		else if (zs->zs_more && zs->zs_pf_dist < (arc_c_max >> 5) &&
++		    aggsum_compare(&zfetch_bytes_active, arc_c_max >> 1) < 0)
+ 			zs->zs_pf_dist += zs->zs_pf_dist / 8;
+ 		zs->zs_more = B_FALSE;
+ 		if (zs->zs_pf_dist > zfetch_max_distance)
+@@ -738,6 +755,7 @@ dmu_zfetch_run(zfetch_t *zf, zstream_t *zs, boolean_t missed,
+ 		return;
+ 	}
+ 	aggsum_add(&zfetch_sums.zfetchstat_io_active, issued);
++	aggsum_add(&zfetch_bytes_active, (pf_end - pf_start) << zs->zs_dbs);
+ 
+ 	if (!have_lock)
+ 		rw_enter(&zf->zf_dnode->dn_struct_rwlock, RW_READER);
 diff --git a/module/zfs/dsl_pool.c b/module/zfs/dsl_pool.c
 index f47822d..e335f78 100644
 --- a/module/zfs/dsl_pool.c
