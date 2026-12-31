@@ -398,8 +398,13 @@ struct mark_smp_allocator_intialized {
         // Our malloc() is very coarse so allocate all the queues in one large buffer.
         // We allocate at least one page because current implementation of aligned_alloc()
         // is not capable of ensuring aligned allocation for small allocations.
-        auto buf = aligned_alloc(alignof(garbage_sink),
-                    std::max(page_size, sizeof(garbage_sink) * ncpus * ncpus));
+        // Keep the queues in the linear map: from about 105 CPUs the buffer
+        // reaches 2 MiB, and aligned_alloc() would then mmap it in the
+        // application address range, where fork() makes it copy-on-write
+        // and a cross-CPU free (preemption disabled) faults on it.
+        auto buf = alloc_phys_contiguous_aligned(
+                    std::max(page_size, sizeof(garbage_sink) * ncpus * ncpus),
+                    alignof(garbage_sink));
         pcpu_free_list = new garbage_sink**[ncpus];
         for (auto i = 0U; i < ncpus; i++) {
             pcpu_free_list[i] = new garbage_sink*[ncpus];
@@ -1148,6 +1153,17 @@ static void* malloc_large(size_t size, size_t alignment, bool block = true, bool
     }
     size += offset;
     size = align_up(size, page_size);
+
+#if CONF_fork
+    // malloc()'s heap is kernel memory, which every address space shares.
+    // A block mapped page by page in the large malloc area would not be:
+    // fork() shares the kernel's top-level page-table entries by copying
+    // them, and the area's are created on demand, so one created after a
+    // fork is missing from the address spaces that already exist.  So take
+    // every large block from the linear map, waiting for a contiguous range
+    // if need be.
+    contiguous = true;
+#endif
 
     // Map memory page by page if the request is at least a huge page and
     // need not be contiguous
