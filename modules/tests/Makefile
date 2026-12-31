@@ -137,6 +137,7 @@ zfs-openzfs-only-tests += tst-zfs-nested-umount.so
 zfs-openzfs-only-tests += tst-zfs-recordsize-mount.so
 zfs-openzfs-only-tests += tst-zfs-unlink-space.so
 zfs-openzfs-only-tests += tst-zfs-unlinked-readonly.so
+zfs-openzfs-only-tests += misc-zfs-cold-read.so
 zfs-openzfs-only-tests += tst-zfs-umount-busy.so
 
 # OpenZFS user-space libraries needed by the dlopen("libzfs.so") tests above.
