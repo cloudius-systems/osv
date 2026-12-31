@@ -62,6 +62,9 @@
 #include <bsd/sys/netinet/ip_var.h>
 #include <bsd/sys/netinet/ip_mroute.h>
 
+#include <osv/fork_arena.hh>
+#include <osv/kernel_config_fork.h>
+
 #ifdef IPSEC
 #include <netipsec/ipsec.h>
 #endif /*IPSEC*/
@@ -734,7 +737,12 @@ rip_attach(struct socket *so, int proto, struct thread *td)
 	if (error)
 		return (error);
 	INP_INFO_WLOCK(&V_ripcbinfo);
-	inp = new inpcb(so, &V_ripcbinfo);
+	{
+#if CONF_fork
+		fork_arena::kernel_heap_scope _inp_kh;  // PCB shared across ASes; keep off COW arena
+#endif
+		inp = new inpcb(so, &V_ripcbinfo);
+	}
 	inp->inp_vflag |= INP_IPV4;
 	inp->inp_ip_p = proto;
 	inp->inp_ip_ttl = V_ip_defttl;
