@@ -78,6 +78,7 @@ taskqueue_create
 taskqueue_enqueue
 taskqueue_free
 taskqueue_member
+taskqueue_of_curthread
 taskqueue_start_threads
 taskqueue_thread_enqueue
 thread_mark_emergency
