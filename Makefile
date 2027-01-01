@@ -59,8 +59,12 @@ ifeq ($(conf_zfs),openzfs)
 # and applied here before the OpenZFS sources are compiled, so we never maintain an
 # OpenZFS fork.  The stamp file records the submodule commit the patches were
 # applied to and a hash of the patches, so that the patches are applied again
-# whenever either changes.
+# whenever either changes.  A second file lists the files that the patches
+# changed, after the same key, so that another tree's Makefile can discard their
+# edits even if its patches change other files.  It is a separate file so that
+# the stamp keeps the format that older Makefiles read.
 openzfs_patch_stamp := modules/open_zfs/openzfs/.osv-patches-applied
+openzfs_patch_files := modules/open_zfs/openzfs/.osv-patched-files
 openzfs_patches := $(addprefix ../patches/,$(notdir $(wildcard modules/open_zfs/patches/*.patch)))
 # Apply the OSv edits to the pristine submodule tree.  A failure here must stop
 # the build rather than be discarded, for two reasons that compound:
@@ -81,20 +85,25 @@ ifneq (,$(wildcard modules/open_zfs/openzfs/module))
 ifneq (,$(openzfs_patches))
 openzfs_pinned := $(or $(shell git ls-files -s modules/open_zfs/openzfs 2>/dev/null | cut -d' ' -f2),none)
 openzfs_patch_key := $(openzfs_pinned)-$(shell cat $(wildcard modules/open_zfs/patches/*.patch) | sha256sum | cut -c1-64)
+openzfs_patched_files := $(shell sed -n 's|^diff --git a/\([^ ]*\) .*|\1|p' $(wildcard modules/open_zfs/patches/*.patch) | sort -u)
 ifneq ($(openzfs_patch_key),$(shell cat $(openzfs_patch_stamp) 2>/dev/null))
 # The tree pins another commit, or the patches changed, since the stamp was
 # written (an empty stamp comes from an older Makefile).  The submodule then
 # carries an old version of the patches, which also makes a plain "git submodule
 # update" refuse to move it.  Discard them by checking out the pinned commit.
-# NB: that discards every change in the files the patches touch; a change to
-# any other file in the submodule stops the build instead, so that local work
-# there is never thrown away.
+# NB: that discards every change in the files that these patches, or the
+# patches applied before them, touch; a change to any other file in the
+# submodule stops the build instead, so that local work there is never thrown
+# away.  The list of the files that the patches applied before changed counts
+# only if its key is the stamp's: an older Makefile writes the stamp alone.
 ifneq (none,$(openzfs_pinned))
-openzfs_patched_files := $(shell sed -n 's|^diff --git a/\([^ ]*\) .*|\1|p' $(wildcard modules/open_zfs/patches/*.patch) | sort -u)
+openzfs_old_patched_files := $(shell [ "$$(head -n 1 $(openzfs_patch_files) 2>/dev/null)" = \
+	"$$(cat $(openzfs_patch_stamp) 2>/dev/null)" ] && tail -n +2 $(openzfs_patch_files))
 openzfs_reset_out := $(shell if [ -e $(openzfs_patch_stamp) ] || \
 	[ "$$(git -C modules/open_zfs/openzfs rev-parse HEAD)" != "$(openzfs_pinned)" ]; then \
 	other=$$(git -C modules/open_zfs/openzfs status --porcelain --untracked-files=normal | \
-		cut -c4- | grep -vxF -e .osv-patches-applied $(addprefix -e ,$(openzfs_patched_files))); \
+		cut -c4- | grep -vxF -e .osv-patches-applied \
+		$(addprefix -e ,$(openzfs_patched_files) $(openzfs_old_patched_files))); \
 	[ -z "$$other" ] || { echo "local changes in $$other"; exit 1; }; \
 	{ git -C modules/open_zfs/openzfs cat-file -e "$(openzfs_pinned)^{commit}" 2>/dev/null || \
 	  git -C modules/open_zfs/openzfs fetch -q origin $(openzfs_pinned); } && \
@@ -108,6 +117,10 @@ openzfs_patch_out := $(shell git -C modules/open_zfs/openzfs apply --whitespace=
 ifneq (__osv_patch_ok__,$(lastword $(openzfs_patch_out)))
 $(error Failed to apply the OSv OpenZFS patches to modules/open_zfs/openzfs: $(openzfs_patch_out). The submodule tree may be partially patched; restore it with "git -C modules/open_zfs/openzfs checkout -- . && git -C modules/open_zfs/openzfs clean -fd" before retrying)
 endif
+endif
+# Also when an older Makefile applied these patches, and wrote only the stamp.
+ifneq ($(openzfs_patch_key),$(shell head -n 1 $(openzfs_patch_files) 2>/dev/null))
+$(shell printf '%s\n' $(openzfs_patch_key) $(openzfs_patched_files) > $(openzfs_patch_files))
 endif
 endif
 endif
