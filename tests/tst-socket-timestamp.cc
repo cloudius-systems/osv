@@ -97,15 +97,18 @@ int main()
     expect(serveraddr.sin_family, (in_port_t)AF_INET);
     std::cout << "Server bound to UDP port " << ntohs(serveraddr.sin_port) << std::endl;
 
-    std::thread t([sockfd, npacket] {
+    // Read this before the thread starts: a packet can arrive before the
+    // thread runs.
+    struct timeval start;
+    gettimeofday(&start, NULL);
+
+    std::thread t([sockfd, npacket, start] {
         struct msghdr msg;
         struct iovec iov;
         uint8_t buf[64];
         uint8_t controlbuf[CMSG_SPACE(sizeof(struct timeval))];
-        struct timeval start, end;
+        struct timeval end;
         std::vector<struct timeval> timestamps;
-
-        gettimeofday(&start, NULL);
 
         bzero(&msg, sizeof(msg));
         bzero(&iov, sizeof(iov));
