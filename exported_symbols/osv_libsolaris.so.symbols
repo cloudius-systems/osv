@@ -9,6 +9,7 @@ copyinstr
 copyout
 cv_timedwait
 openzfs_cv_timedwait
+openzfs_cv_timedwait_hires
 debug
 destroy_bio
 device_close
@@ -66,6 +67,7 @@ sbuf_delete
 sbuf_finish
 sbuf_new
 sbuf_printf
+sched_current_cpu
 SHA256_Final
 SHA256_Init
 SHA256_Update
@@ -74,7 +76,10 @@ start_pagecache_access_scanner
 sys_open
 sys_read
 sys_write
+taskqueue_cancel
 taskqueue_create
+taskqueue_drain
+taskqueue_drain_all
 taskqueue_enqueue
 taskqueue_free
 taskqueue_member

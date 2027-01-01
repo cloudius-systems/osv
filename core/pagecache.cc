@@ -564,7 +564,7 @@ bool map_owned_read_cached_page(hashkey *key, void *page)
 }
 
 // C-linkage helpers used by ZFS vop_cache (zfs_vnops_os.c is a C file).
-extern "C" void osv_pagecache_map_page(void *key, void *page)
+extern "C" OSV_LIBSOLARIS_API void osv_pagecache_map_page(void *key, void *page)
 {
     // The ZFS caller allocated @page with osv_alloc_page(); if it was not
     // inserted (a concurrent insert won), free it to avoid a leak.
@@ -573,12 +573,12 @@ extern "C" void osv_pagecache_map_page(void *key, void *page)
     }
 }
 
-extern "C" void *osv_alloc_page(void)
+extern "C" OSV_LIBSOLARIS_API void *osv_alloc_page(void)
 {
     return memory::alloc_page();
 }
 
-extern "C" void osv_free_page(void *p)
+extern "C" OSV_LIBSOLARIS_API void osv_free_page(void *p)
 {
     memory::free_page(p);
 }
@@ -617,7 +617,7 @@ public:
 // Insert a borrowed ARC page (see osv/pagecache.hh).  Ownership of the dbuf
 // hold @db transfers to the read cache on success; if the key is already
 // present the hold is released immediately so no double-map/leak occurs.
-extern "C" void osv_pagecache_map_arc_page(void *key, void *db, void *page)
+extern "C" OSV_LIBSOLARIS_API void osv_pagecache_map_arc_page(void *key, void *db, void *page)
 {
     hashkey* hk = static_cast<hashkey*>(key);
     SCOPE_LOCK(read_lock);
@@ -631,7 +631,7 @@ extern "C" void osv_pagecache_map_arc_page(void *key, void *db, void *page)
     read_cache.emplace(*hk, cp);
 }
 
-extern "C" void osv_pagecache_register_arc_rele(void (*rele)(void*))
+extern "C" OSV_LIBSOLARIS_API void osv_pagecache_register_arc_rele(void (*rele)(void*))
 {
     arc_dbuf_rele = rele;
 }
@@ -642,7 +642,7 @@ extern "C" void osv_pagecache_register_arc_rele(void (*rele)(void*))
  * Called from arc_os.c (OpenZFS) so the ARC sees real memory pressure rather
  * than the static freemem value initialised at ZFS module load time.
  */
-extern "C" unsigned long osv_free_pages(void)
+extern "C" OSV_LIBSOLARIS_API unsigned long osv_free_pages(void)
 {
     return memory::stats::free() / mmu::page_size;
 }
