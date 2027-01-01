@@ -567,7 +567,9 @@ void reclaimer::wait_for_minimum_memory()
         if (!_active_shrinkers) {
             return;
         }
-        wait_for_memory(min_emergency_pool_size - stats::free());
+        size_t missing = min_emergency_pool_size - stats::free();
+        trace_memory_wait(missing);
+        _oom_blocked.wait(missing, true);
     }
 }
 
@@ -1246,8 +1248,11 @@ bool reclaimer_waiters::wake_waiters()
             auto& wr = *it;
             it++;
 
-            if (in_this_page_range >= wr.bytes) {
-                in_this_page_range -= wr.bytes;
+            // wait_for_minimum_memory() needs the total to reach the minimum,
+            // not one free range of the missing size.
+            if (in_this_page_range >= wr.bytes ||
+                (wr.minimum && stats::free() >= min_emergency_pool_size)) {
+                in_this_page_range -= std::min(in_this_page_range, wr.bytes);
                 _waiters.erase(_waiters.iterator_to(wr));
                 wr.owner->wake();
                 wr.owner = nullptr;
@@ -1274,7 +1279,7 @@ bool reclaimer_waiters::wake_waiters()
 // your allocation is 2Mb in size + a 4k header, "bytes" below should be 2Mb +
 // 4k, not 2Mb. Failing to do so could livelock the system, that would forever
 // wake up believing there is enough memory, when in reality there is not.
-void reclaimer_waiters::wait(size_t bytes)
+void reclaimer_waiters::wait(size_t bytes, bool minimum)
 {
     assert(mutex_owned(&free_page_ranges_lock));
 
@@ -1288,6 +1293,7 @@ void reclaimer_waiters::wait(size_t bytes)
     wait_node wr;
     wr.owner = curr;
     wr.bytes = bytes;
+    wr.minimum = minimum;
     _waiters.push_back(wr);
 
     // At this point the reclaimer thread already knows there are waiters,
@@ -1338,12 +1344,17 @@ void reclaimer::_shrinker_loop(size_t target, std::function<bool ()> hard)
 void reclaimer::_do_reclaim()
 {
     ssize_t target;
+    bool had_waiters, again = false;
     emergency_alloc_level = 1;
 
     while (true) {
         WITH_LOCK(free_page_ranges_lock) {
-            _blocked.wait(free_page_ranges_lock);
+            if (!again) {
+                _blocked.wait(free_page_ranges_lock);
+            }
+            again = false;
             target = bytes_until_normal();
+            had_waiters = _oom_blocked.has_waiters();
         }
 
 #if CONF_memory_jvm_balloon
@@ -1367,8 +1378,13 @@ void reclaimer::_do_reclaim()
             if (target >= 0) {
                 // Wake up all waiters that are waiting and now have a chance to succeed.
                 // If we could not wake any, there is nothing really we can do.
+                // A waiter that came after this pass started has not had a
+                // hard pass yet, so run one before giving up.
                 if (!_oom_blocked.wake_waiters()) {
-                    oom();
+                    if (had_waiters) {
+                        oom();
+                    }
+                    again = true;
                 }
             }
 

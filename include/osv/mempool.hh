@@ -136,12 +136,13 @@ public:
     // return true if there were no waiters or if we could wait some. Returns false
     // if there were waiters but we could not wake any of them.
     bool wake_waiters();
-    void wait(size_t bytes);
+    void wait(size_t bytes, bool minimum = false);
     bool has_waiters() { return !_waiters.empty(); }
 private:
     struct wait_node: boost::intrusive::list_base_hook<> {
         sched::thread* owner;
         size_t bytes;
+        bool minimum;
     };
     // Protected by mempool.cc's free_page_ranges_lock
     boost::intrusive::list<wait_node,
