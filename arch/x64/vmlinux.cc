@@ -78,5 +78,9 @@ extern "C" void extract_linux_boot_params(void *boot_params)
         mb_info->mb.mmap_length += sizeof(e820ent);
     }
 
+    // Only the other ways to boot set these.
+    mb_info->disk_err = 0;
+    mb_info->pvh_rsdp = 0;
+
     reset_bootchart(mb_info);
 }

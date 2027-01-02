@@ -35,6 +35,7 @@ void hvm_xen_extract_boot_params()
     // Ideally, we would wanted to save it under the acpi::pvh_rsdp_paddr but it is
     // to early in the boot process as it would have been overwritten later in premain().
     mb_info->pvh_rsdp = hvm_xen_start_info->rsdp_paddr;
+    mb_info->disk_err = 0;
 
     reset_bootchart(mb_info);
 }
