@@ -121,7 +121,9 @@ void logger::wrt(const char* tag, logger_severity severity, const char* _fmt, va
         return;
     }
 
-    unsigned long tid = sched::thread::current()->id();
+    // Constructors can log before the first thread exists.
+    auto current = sched::thread::current();
+    unsigned long tid = current ? current->id() : 0;
     _lock.lock();
     kprintf("[%s/%lu %s]: ", loggable_severity(severity), tid, tag);
     vkprintf(_fmt, ap);
