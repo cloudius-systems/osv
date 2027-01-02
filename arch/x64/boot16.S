@@ -23,6 +23,7 @@ mb_tsc_disk_hi = (mb_info + 88 + 12)
 mb_uncompress_lo = (mb_info + 88 + 16)
 mb_uncompress_hi = (mb_info + 88 + 20)
 mb_disk_err = (mb_info + 88 + 24)
+mb_pvh_rsdp = (mb_info + 88 + 25)
 mb_cmdline = (mb_info + 16)
 mb_mmap_len = (mb_info + 44)
 mb_mmap_addr = (mb_info + 48)
@@ -78,6 +79,10 @@ init:
     mov %ax, %es
     mov %ax, %ss
     mov $0x7c00, %sp
+    # Nothing else sets these, and after a reset memory has what was there before.
+    movb $0, mb_disk_err
+    movl $0, mb_pvh_rsdp
+    movl $0, mb_pvh_rsdp + 4
     mov $0x2401, %ax # enable a20 gate
     int $0x15
     lea int1342_boot_struct, %si

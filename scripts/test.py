@@ -11,6 +11,7 @@ import traceback
 import concurrent.futures
 
 import tests.test_abort as test_abort
+import tests.test_reboot as test_reboot
 import tests.test_blk as test_blk
 import tests.test_net as test_net
 import tests.test_tracing as test_tracing
@@ -43,6 +44,7 @@ qemu_disabled_list= [
 firecracker_disabled_list= [
     "blk_all_devices_nvme",
     "blk_nvme_dirty_memory",
+    "reboot",
     "tracing_smoke_test",
     "tcp_syncache_flood_on_qemu",
     "tcp_close_without_reading_on_qemu"
@@ -51,6 +53,7 @@ firecracker_disabled_list= [
 linux_ld_disabled_list= [
     "blk_all_devices_nvme",
     "blk_nvme_dirty_memory",
+    "reboot",
     "tracing_smoke_test",
     "tcp_close_without_reading_on_fc",
     "tcp_syncache_flood_on_qemu",
@@ -432,6 +435,7 @@ if __name__ == "__main__":
         disabled_list.remove("tst-feexcept")
 
     test_abort.set_arch(cmdargs.arch)
+    test_reboot.set_arch(cmdargs.arch)
     test_blk.set_arch(cmdargs.arch)
     test_net.set_arch(cmdargs.arch)
     test_tracing.set_arch(cmdargs.arch)
