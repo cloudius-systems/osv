@@ -51,9 +51,11 @@ ident_pt_l3:
     .quad 0
     .endr
 ident_pt_l2:
+    # Not global: loading the runtime page tables has to drop these entries from
+    # the TLB, because those map the second GiB to other memory.
     index = 0
     .rept 512
-    .quad (index << 21) + 0x1e7
+    .quad (index << 21) + 0xe7
     index = index + 1
     .endr
 
